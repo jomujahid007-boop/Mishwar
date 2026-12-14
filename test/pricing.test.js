@@ -15,7 +15,7 @@ test("driver share is fixed at 35% and platform share at 65% for every distance 
     const q = quoteDelivery(distance);
     assert.equal(q.courierPercent, 35);
     assert.equal(q.platformPercent, 65);
-    assert.equal(q.courierShareSdg, Math.floor(q.deliveryFeeSdg * 0.35));
+    assert.equal(q.courierShareSdg, Math.floor((q.deliveryFeeSdg * 35) / 100));
     assert.equal(q.courierShareSdg + q.platformShareSdg, q.deliveryFeeSdg);
   }
 });
