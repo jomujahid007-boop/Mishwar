@@ -198,8 +198,6 @@ do $$ declare ok boolean; begin
   select public.verify_order_handover('66666666-6666-4666-8666-666666666666','4321') into ok;
   if not ok then raise exception 'VALID_HANDOVER_CODE_REJECTED'; end if;
 end $$;
-select 'LEDGER_DEBUG' as label,auth.uid() as actor,courier_user_id,status,delivery_fee_sdg,tip_sdg,courier_share_sdg,platform_share_sdg
-from public.orders where id='66666666-6666-4666-8666-666666666666';
 select private.transition_order('66666666-6666-4666-8666-666666666666','ON_THE_WAY','DELIVERED',null);
 select public.record_courier_emergency('QA incident after delivery',null,15.5007,32.5599);
 
