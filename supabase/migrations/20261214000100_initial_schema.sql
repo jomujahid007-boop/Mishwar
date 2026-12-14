@@ -213,7 +213,7 @@ create table public.orders (
   tip_sdg bigint not null default 0 check(tip_sdg >= 0),
   abroad_fee_sdg bigint not null default 0 check(abroad_fee_sdg >= 0),
   total_sdg bigint not null default 0 check(total_sdg >= 0),
-  courier_percent integer not null default 35 check(courier_percent between 0 and 100),
+  courier_percent integer not null default 40 check(courier_percent between 0 and 100),
   courier_share_sdg bigint not null default 0 check(courier_share_sdg >= 0),
   platform_share_sdg bigint not null default 0 check(platform_share_sdg >= 0),
   expected_delivery_at timestamptz,
@@ -950,7 +950,10 @@ begin
   elsif v_distance_km <= 15 then v_fee:=32000;
   else v_fee:=32000 + ceil(v_distance_km-15)::bigint*3000;
   end if;
-  v_courier_percent:=35;
+  if v_distance_km <= 5 then v_courier_percent:=40;
+  elsif v_distance_km <= 12 then v_courier_percent:=50;
+  else v_courier_percent:=60;
+  end if;
   v_courier_share := (v_fee * v_courier_percent) / 100;
   v_platform_share := v_fee - v_courier_share;
   v_total := v_subtotal + v_fee + p_tip_sdg;
@@ -1178,7 +1181,7 @@ begin
     raise exception 'COURIER_NOT_AVAILABLE';
   end if;
   insert into public.offers(order_id,courier_user_id,expires_at)
-  values(p_order_id,p_courier_user_id,now()+interval '90 seconds')
+  values(p_order_id,p_courier_user_id,now()+interval '60 seconds')
   returning * into v_offer;
   insert into public.audit_logs(actor_user_id,action,target_type,target_id,after_data)
   values(v_actor,'DISPATCH_OFFER_CREATED','order',p_order_id::text,jsonb_build_object('offer_id',v_offer.id,'courier_user_id',p_courier_user_id));
