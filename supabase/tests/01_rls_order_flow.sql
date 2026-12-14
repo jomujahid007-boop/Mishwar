@@ -155,10 +155,18 @@ end $$;
 
 set request.jwt.claim.sub = '44444444-4444-4444-8444-444444444444';
 set request.jwt.claims = '{"sub":"44444444-4444-4444-8444-444444444444","app_metadata":{"role":"owner"}}';
-select private.transition_order('66666666-6666-4666-8666-666666666666','READY','ASSIGNED',null);
+do $ declare v_offer public.offers; begin
+  v_offer := public.create_dispatch_offer('66666666-6666-4666-8666-666666666666','33333333-3333-4333-8333-333333333333');
+  if v_offer.status<>'offered' then raise exception 'DISPATCH_OFFER_NOT_CREATED'; end if;
+end $;
 
 set request.jwt.claim.sub = '33333333-3333-4333-8333-333333333333';
 set request.jwt.claims = '{"sub":"33333333-3333-4333-8333-333333333333","app_metadata":{"role":"courier"}}';
+do $ declare v_offer uuid; v_result jsonb; begin
+  select id into v_offer from public.offers where order_id='66666666-6666-4666-8666-666666666666' and courier_user_id=auth.uid();
+  v_result := public.respond_to_offer(v_offer,'accepted');
+  if v_result->>'accepted'<>'true' then raise exception 'DISPATCH_OFFER_NOT_ACCEPTED'; end if;
+end $;
 select private.transition_order('66666666-6666-4666-8666-666666666666','ASSIGNED','PICKED_UP',null);
 select private.transition_order('66666666-6666-4666-8666-666666666666','PICKED_UP','ON_THE_WAY',null);
 do $$ declare ok boolean; begin
@@ -168,6 +176,7 @@ do $$ declare ok boolean; begin
   if not ok then raise exception 'VALID_HANDOVER_CODE_REJECTED'; end if;
 end $$;
 select private.transition_order('66666666-6666-4666-8666-666666666666','ON_THE_WAY','DELIVERED',null);
+select public.record_courier_emergency('QA incident after delivery',null,15.5007,32.5599);
 
 reset role;
 
