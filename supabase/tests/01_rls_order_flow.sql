@@ -6,6 +6,17 @@ insert into auth.users(id,email,phone,raw_user_meta_data) values
  ('44444444-4444-4444-8444-444444444444','owner@mishwar.test','+249900000004','{"display_name":"مالك اختبار"}')
 on conflict(id) do nothing;
 
+insert into auth.users(id,email,phone,raw_user_meta_data)
+values('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa','verified-customer@mishwar.test',null,'{"display_name":"Verified customer"}')
+on conflict(id) do nothing;
+do $ begin
+  if (select status from public.profiles where id='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa')<>'pending' then raise exception 'UNVERIFIED_ACCOUNT_MUST_START_PENDING'; end if;
+end $;
+update auth.users set email_confirmed_at=now() where id='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+do $ begin
+  if (select status from public.profiles where id='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa')<>'active' then raise exception 'VERIFIED_EMAIL_MUST_ACTIVATE_CUSTOMER'; end if;
+end $;
+
 update public.profiles set status='active' where id='11111111-1111-4111-8111-111111111111';
 update public.profiles set role='merchant',status='active' where id='22222222-2222-4222-8222-222222222222';
 update public.profiles set role='courier',status='active' where id='33333333-3333-4333-8333-333333333333';
