@@ -666,6 +666,7 @@ declare
   v_allowed boolean := false;
 begin
   if v_actor is null then raise exception 'AUTH_REQUIRED'; end if;
+  if not exists(select 1 from public.profiles p where p.id=v_actor and p.status='active' and p.role::text=v_role) then raise exception 'ACCOUNT_NOT_ACTIVE'; end if;
   select * into v_order from public.orders where id = p_order_id for update;
   if not found then raise exception 'ORDER_NOT_FOUND'; end if;
   if v_order.status <> p_expected_status then raise exception 'ORDER_STATE_CONFLICT'; end if;
@@ -730,6 +731,7 @@ declare
   v_actor uuid := auth.uid();
 begin
   if v_actor is null then raise exception 'AUTH_REQUIRED'; end if;
+  if not exists(select 1 from public.profiles p join public.courier_profiles cp on cp.user_id=p.id where p.id=v_actor and p.role='courier' and p.status='active' and cp.approval_status='approved') then raise exception 'COURIER_NOT_APPROVED'; end if;
   if p_code is null or p_code !~ '^[0-9]{4}$' then raise exception 'INVALID_HANDOVER_CODE'; end if;
   select * into v_order from public.orders where id=p_order_id for update;
   if not found then raise exception 'ORDER_NOT_FOUND'; end if;
@@ -788,6 +790,7 @@ declare
   v_existing public.orders;
 begin
   if v_actor is null then raise exception 'AUTH_REQUIRED'; end if;
+  if not exists(select 1 from public.profiles p where p.id=v_actor and p.role='customer' and p.status='active') then raise exception 'ACCOUNT_NOT_ACTIVE'; end if;
   if p_tip_sdg is null or p_tip_sdg < 0 or p_tip_sdg > 100000000 then raise exception 'INVALID_TIP'; end if;
   if p_idempotency_key is null or length(trim(p_idempotency_key)) < 8 or length(p_idempotency_key) > 120 then
     raise exception 'INVALID_IDEMPOTENCY_KEY';
@@ -979,7 +982,7 @@ declare
   v_staff_allowed boolean:=false;
 begin
   if v_actor is null then raise exception 'AUTH_REQUIRED'; end if;
-  if not exists(select 1 from public.profiles p where p.id=v_actor and p.status='active') then raise exception 'ACCOUNT_NOT_ACTIVE'; end if;
+  if not exists(select 1 from public.profiles p where p.id=v_actor and p.status='active' and p.role::text=v_role) then raise exception 'ACCOUNT_NOT_ACTIVE'; end if;
   if p_decision not in ('verified','rejected') then raise exception 'INVALID_PAYMENT_DECISION'; end if;
   select * into v_order from public.orders where id=p_order_id for update;
   if not found then raise exception 'ORDER_NOT_FOUND'; end if;
@@ -1011,7 +1014,8 @@ set search_path=pg_catalog,public,auth,private,pg_temp
 as $mishwar$
 declare v_actor uuid:=auth.uid();
 begin
-  if v_actor is null or coalesce(auth.jwt()->'app_metadata'->>'role','')<>'owner' then raise exception 'OWNER_REQUIRED'; end if;
+  if v_actor is null or coalesce(auth.jwt()->'app_metadata'->>'role','')<>'owner'
+     or not exists(select 1 from public.profiles p where p.id=v_actor and p.role='owner' and p.status='active') then raise exception 'OWNER_REQUIRED'; end if;
   update public.store_payment_profiles set is_verified=true,verified_at=now() where store_id=p_store_id;
   if not found then raise exception 'PAYMENT_PROFILE_NOT_FOUND'; end if;
   insert into public.audit_logs(actor_user_id,action,target_type,target_id,after_data)
