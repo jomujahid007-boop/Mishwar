@@ -23,7 +23,7 @@ function safeError(message: string) {
     "DUPLICATE_RECEIPT", "PAYMENT_VERIFICATION_FORBIDDEN", "RECEIPT_NOT_FOUND", "ACCOUNT_NOT_ACTIVE",
     "INVALID_RECEIPT_PATH", "INVALID_RECEIPT_HASH", "INVALID_TRANSACTION_REFERENCE", "INVALID_RECEIPT_AMOUNT",
     "RECEIPT_FILE_NOT_FOUND", "ORDER_NOT_AWAITING_PAYMENT", "STORE_PAYMENT_DETAILS_MISSING",
-    "COURIER_NOT_ACTIVE", "COURIER_NOT_APPROVED", "COURIER_PROFILE_NOT_FOUND", "OFFER_NOT_FOUND",
+    "COURIER_NOT_ACTIVE", "COURIER_NOT_APPROVED", "COURIER_PROFILE_NOT_FOUND", "COURIER_LOCATION_REQUIRED", "OFFER_NOT_FOUND",
     "OFFER_ALREADY_RESPONDED", "OFFER_EXPIRED", "ORDER_ALREADY_ASSIGNED", "INVALID_OFFER_DECISION",
     "DISPATCH_FORBIDDEN", "OWNER_MFA_REQUIRED", "ORDER_NOT_READY_FOR_DISPATCH", "INCIDENT_REASON_REQUIRED", "INCIDENT_ORDER_NOT_ASSIGNED",
   ];
@@ -175,7 +175,7 @@ Deno.serve(async (request: Request) => {
     if (request.method === "GET" && route.endsWith("/courier/profile")) {
       const user = await requireUser(client, request);
       const { data, error } = await client.from("courier_profiles")
-        .select("user_id,vehicle_type,vehicle_plate,approval_status,is_online,last_location_at,payout_method,payout_account_name")
+        .select("user_id,city_id,vehicle_type,vehicle_plate,approval_status,is_online,last_location_at,payout_method,payout_account_name")
         .eq("user_id", user.id).maybeSingle();
       if (error) return reply(503,{error:"COURIER_PROFILE_UNAVAILABLE"});
       return reply(200,{courier:data});
@@ -183,6 +183,7 @@ Deno.serve(async (request: Request) => {
 
     if (request.method === "GET" && route.endsWith("/courier/offers")) {
       const user = await requireUser(client, request);
+      await client.rpc("expire_dispatch_offers");
       const { data, error } = await client.from("offers")
         .select("id,order_id,status,expires_at,created_at,orders(id,order_number,store_name_snapshot,delivery_fee_sdg,distance_km,delivery_address_snapshot)")
         .eq("courier_user_id", user.id).eq("status", "offered")
@@ -262,19 +263,21 @@ Deno.serve(async (request: Request) => {
 
     if (request.method === "GET" && route.endsWith("/admin/overview")) {
       await requireUser(client, request);
-      const [orders,stores,couriers,incidents] = await Promise.all([
+      await client.rpc("expire_dispatch_offers");
+      const [orders,stores,couriers,incidents,alerts] = await Promise.all([
         client.from("orders").select("id",{count:"exact",head:true}),
         client.from("stores").select("id",{count:"exact",head:true}),
         client.from("courier_profiles").select("user_id",{count:"exact",head:true}).eq("is_online",true),
         client.from("incidents").select("id",{count:"exact",head:true}).eq("status","open"),
+        client.from("admin_alerts").select("id",{count:"exact",head:true}).eq("status","open"),
       ]);
-      return reply(200,{orders:orders.count??0,stores:stores.count??0,online_couriers:couriers.count??0,open_incidents:incidents.count??0});
+      return reply(200,{orders:orders.count??0,stores:stores.count??0,online_couriers:couriers.count??0,open_incidents:incidents.count??0,dispatch_alerts:alerts.count??0});
     }
 
     if (request.method === "GET" && route.endsWith("/admin/couriers")) {
       await requireUser(client, request);
       const { data, error } = await client.from("courier_profiles")
-        .select("user_id,vehicle_type,vehicle_plate,approval_status,is_online,last_location_at,profiles!inner(display_name,phone_e164,status)")
+        .select("user_id,city_id,vehicle_type,vehicle_plate,approval_status,is_online,last_location_at,profiles!inner(display_name,phone_e164,status)")
         .order("is_online",{ascending:false});
       if (error) return reply(503,{error:"COURIERS_UNAVAILABLE"});
       return reply(200,{couriers:data||[]});
@@ -282,6 +285,7 @@ Deno.serve(async (request: Request) => {
 
     if (request.method === "GET" && route.endsWith("/admin/orders/ready")) {
       await requireUser(client, request);
+      await client.rpc("expire_dispatch_offers");
       const { data, error } = await client.from("orders")
         .select("id,order_number,store_name_snapshot,delivery_address_snapshot,delivery_fee_sdg,status,payment_status,city_id")
         .eq("status","READY").is("courier_user_id",null).order("created_at",{ascending:true}).limit(100);
@@ -298,6 +302,13 @@ Deno.serve(async (request: Request) => {
       return reply(200,{payment_profiles:data||[]});
     }
 
+    if (request.method === "GET" && route.endsWith("/admin/alerts")) {
+      await requireUser(client, request);
+      const {data,error}=await client.from("admin_alerts").select("id,order_id,alert_type,message,status,created_at").eq("status","open").order("created_at",{ascending:false});
+      if(error)return reply(503,{error:"ADMIN_ALERTS_UNAVAILABLE"});
+      return reply(200,{alerts:data||[]});
+    }
+
     if (request.method === "GET" && route.endsWith("/admin/incidents")) {
       await requireUser(client, request);
       const { data, error } = await client.from("incidents")
@@ -310,11 +321,9 @@ Deno.serve(async (request: Request) => {
     if (request.method === "POST" && segments.at(-1) === "dispatch" && segments.at(-3) === "orders" && segments.at(-4) === "admin") {
       await requireUser(client, request);
       const orderId=segments.at(-2)!;
-      const body=await readJson(request);
-      if(!body||typeof body.courier_user_id!=="string")return reply(400,{error:"INVALID_DISPATCH_REQUEST"});
-      const {data,error}=await client.rpc("create_dispatch_offer",{p_order_id:orderId,p_courier_user_id:body.courier_user_id});
+      const {data,error}=await client.rpc("dispatch_next_courier",{p_order_id:orderId});
       if(error)return reply(403,{error:safeError(error.message)});
-      return reply(201,{offer:data});
+      return reply(200,{offer:data,queued:data!==null});
     }
 
     if (request.method === "GET" && route.endsWith("/me")) {
