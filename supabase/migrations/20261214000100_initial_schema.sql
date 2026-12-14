@@ -587,8 +587,14 @@ create trigger ledger_lines_immutable before update or delete on public.ledger_l
 
 -- Only JWT app_metadata is trusted for privileged roles; user_metadata is deliberately never consulted.
 create or replace function public.current_app_role() returns text
-language sql stable as $fn$
-  select coalesce(auth.jwt() -> 'app_metadata' ->> 'role', 'customer');
+language sql stable security invoker
+set search_path=pg_catalog,auth,public,pg_temp
+as $fn$
+  select case
+    when coalesce(auth.jwt()->'app_metadata'->>'role','customer')='owner'
+      and coalesce(auth.jwt()->>'aal','aal1')<>'aal2' then 'owner_unverified'
+    else coalesce(auth.jwt()->'app_metadata'->>'role','customer')
+  end;
 $fn$;
 
 create or replace function public.guard_store_payment_profile() returns trigger
