@@ -1,0 +1,12 @@
+{
+  "name": "مشوار | Mishwar",
+  "short_name": "مشوار",
+  "description": "مشوارك علينا",
+  "start_url": "/customer",
+  "display": "standalone",
+  "background_color": "#f7f5f0",
+  "theme_color": "#0e7c7b",
+  "lang": "ar",
+  "dir": "rtl",
+  "icons": [{ "src": "/favicon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }]
+}
