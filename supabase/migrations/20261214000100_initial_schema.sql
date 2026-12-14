@@ -709,6 +709,17 @@ end;
 $mishwar$;
 revoke all on function private.post_order_delivery_ledger(uuid) from public,anon,authenticated;
 
+create or replace function private.require_owner_mfa()
+returns void
+language plpgsql stable
+set search_path=pg_catalog,auth,private,pg_temp
+as $mishwar$
+begin
+  if coalesce(auth.jwt()->>'aal','aal1')<>'aal2' then raise exception 'OWNER_MFA_REQUIRED'; end if;
+end;
+$mishwar$;
+revoke all on function private.require_owner_mfa() from public,anon,authenticated;
+
 create or replace function private.transition_order(
   p_order_id uuid,
   p_expected_status public.order_status,
@@ -1136,17 +1147,6 @@ end;
 $mishwar$;
 revoke all on function private.set_courier_online(boolean) from public,anon;
 grant execute on function private.set_courier_online(boolean) to authenticated;
-
-create or replace function private.require_owner_mfa()
-returns void
-language plpgsql stable
-set search_path=pg_catalog,auth,private,pg_temp
-as $mishwar$
-begin
-  if coalesce(auth.jwt()->>'aal','aal1')<>'aal2' then raise exception 'OWNER_MFA_REQUIRED'; end if;
-end;
-$mishwar$;
-revoke all on function private.require_owner_mfa() from public,anon,authenticated;
 
 create or replace function private.create_dispatch_offer(p_order_id uuid,p_courier_user_id uuid)
 returns public.offers language plpgsql security definer
