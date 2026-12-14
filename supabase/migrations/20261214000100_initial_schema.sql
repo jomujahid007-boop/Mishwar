@@ -220,7 +220,7 @@ create table public.orders (
   address_id uuid references public.addresses(id),
   delivery_address_snapshot jsonb not null default jsonb_build_object(),
   store_name_snapshot text not null default '',
-  order_type text not null default 'store' check (order_type in ('store','errand','family')),
+  "order_type" text not null default ('store'::text) check ("order_type" in ('store','errand','family')),
   status public.order_status not null default 'PLACED',
   payment_status public.payment_status not null default 'pending',
   payment_details_snapshot jsonb not null default jsonb_build_object(),
