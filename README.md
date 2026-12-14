@@ -36,7 +36,7 @@ npm run dev
 
 ## Database setup — separate Mishwar project only
 1. Provision a new Supabase project named Mishwar in the owner's organization. Do not repurpose Jo0oki, Super or ZOL Food projects.
-2. Apply `supabase/migrations/20261214000100_initial_schema.sql`.
+2. Apply every `supabase/migrations/*.sql` file in filename order (the initial schema followed by incremental migrations).
 3. For local development only, run `supabase/seed.sql`.
 4. Deploy `supabase/functions/mishwar-api`.
 5. Configure Vercel environment variables: `MISHWAR_SUPABASE_URL` and `MISHWAR_SUPABASE_PUBLISHABLE_KEY`. Never place a service-role/secret key in the browser.
