@@ -632,7 +632,7 @@ begin
   values (
     new.id,
     'customer',
-    'pending',
+    case when new.email_confirmed_at is not null or new.phone_confirmed_at is not null then 'active'::public.account_status else 'pending'::public.account_status end,
     coalesce(nullif(trim(new.raw_user_meta_data->>'display_name'),''), nullif(new.email,''), nullif(new.phone,''), 'مستخدم'),
     nullif(new.phone,'')
   )
@@ -644,6 +644,23 @@ revoke all on function public.handle_new_auth_user() from public, anon, authenti
 drop trigger if exists on_auth_user_created on auth.users;
 create trigger on_auth_user_created after insert on auth.users
 for each row execute function public.handle_new_auth_user();
+
+create or replace function public.sync_auth_verification_status() returns trigger
+language plpgsql security definer
+set search_path=public,pg_temp
+as $mishwar$
+begin
+  if new.email_confirmed_at is not null or new.phone_confirmed_at is not null then
+    update public.profiles set status='active'
+    where id=new.id and role='customer' and status='pending';
+  end if;
+  return new;
+end;
+$mishwar$;
+revoke all on function public.sync_auth_verification_status() from public,anon,authenticated;
+drop trigger if exists on_auth_user_verified on auth.users;
+create trigger on_auth_user_verified after update of email_confirmed_at,phone_confirmed_at on auth.users
+for each row execute function public.sync_auth_verification_status();
 
 create or replace function public.prevent_profile_role_change() returns trigger
 language plpgsql

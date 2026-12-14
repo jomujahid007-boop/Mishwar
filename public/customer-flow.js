@@ -95,7 +95,7 @@ function loginPage() {
 function registerPage() {
   return '<section class="panel flow-panel"><div class="eyebrow">MISHWAR · حساب جديد</div><h1>أنشئ حساب العميل</h1><p class="sub">التسجيل لا يفعّل الطلبات قبل اكتمال التحقق من الحساب.</p>'+noticeHtml()+
     '<form id="flow-register-form">'+field("الاسم","display_name","الاسم الكامل")+
-    field("رقم الهاتف","phone","+249…","tel")+
+    field("رقم الهاتف أو البريد الإلكتروني","identifier","+249… أو name@example.com")+
     field("كلمة المرور","password","8 أحرف على الأقل","password")+
     '<button class="btn" type="submit" '+(state.busy?"disabled":"")+'>إنشاء الحساب</button></form>'+
     '<p class="sub" style="margin-top:16px">لديك حساب؟ <a class="nav-item" href="/login">تسجيل الدخول</a></p></section>';
@@ -409,9 +409,9 @@ async function submit(event,navigate) {
     event.preventDefault(); state.busy=true; notice("");
     try {
       const fd=new FormData(form);
-      const result=await authRequest("signup",{phone:String(fd.get("phone")||"").trim(),password:String(fd.get("password")||""),data:{display_name:String(fd.get("display_name")||"").trim()}});
+      const result=await authRequest("signup",{...(String(fd.get("identifier")||"").includes("@")?{email:String(fd.get("identifier")||"").trim()}:{phone:String(fd.get("identifier")||"").trim()}),password:String(fd.get("password")||""),data:{display_name:String(fd.get("display_name")||"").trim()}});
       if (result.access_token) { saveSession(result); await profile(); notice("تم إنشاء الحساب. حالة الحساب بانتظار التحقق قبل تفعيل الطلبات."); }
-      else notice("تم إرسال طلب التسجيل. أكمل التحقق من قناة الرسائل المفعّلة ثم سجّل الدخول.");
+      else notice("تم إرسال طلب التسجيل. أكمل تأكيد البريد أو رمز الهاتف المرسل من قناة التحقق المفعّلة ثم سجّل الدخول.");
     } catch(e) { notice(statusMessage(e)); }
     state.busy=false; navigate("/register"); return true;
   }

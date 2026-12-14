@@ -9,6 +9,8 @@ create table if not exists auth.users(
   id uuid primary key,
   email text,
   phone text,
+  email_confirmed_at timestamptz,
+  phone_confirmed_at timestamptz,
   raw_user_meta_data jsonb not null default '{}'::jsonb
 );
 create or replace function auth.uid() returns uuid
