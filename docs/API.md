@@ -1,13 +1,24 @@
 # API Reference — Mishwar
 
-Base path: Supabase Edge Functions, `/functions/v1/mishwar-api`.
+Base URL: `https://<project-ref>.supabase.co/functions/v1/mishwar-api`.
 
-All protected routes require `Authorization: Bearer <Supabase access token>`. The publishable key is sent in `apikey`; service-role keys are never sent to browsers.
+Protected routes require `Authorization: Bearer <Supabase access token>`. The publishable key is sent as `apikey`. Never send a service-role/secret key to a browser.
 
-## Implemented in this milestone
-- `GET /health` — function/database readiness.
+## Implemented Edge Function routes
+- `GET /health` — checks the Postgres-backed cities table.
+- `GET /catalog/cities` — active cities.
 - `GET /catalog/stores?city_id=<uuid>&vertical=<restaurant|pharmacy|supermarket>` — approved, open, non-demo stores only; public RLS applies.
-- `GET /me` — authenticated profile for the current JWT identity.
+- `GET /me` — authenticated user's profile.
+- `GET /orders/:id` — order details visible to its customer, merchant, assigned courier or owner.
+- `POST /orders` — server-priced store checkout. Body: `{store_id,address_id,items:[{product_id,quantity}],tip_sdg,idempotency_key}`. The database recalculates prices and delivery fee, freezes the courier/platform split, creates an order event, and returns a one-time 4-digit handover code. Payment remains pending until the store verifies the bank transfer.
+- `POST /orders/:id/transition` — guarded state transition. Body: `{expected_status,next_status,reason?}`. Actor role and city scope are enforced in Postgres.
+- `POST /orders/:id/handover` — courier submits the 4-digit code. Invalid attempts are counted; successful verification is required before delivery.
+
+## Important behavior
+- Checkout is idempotent per customer and key. A replay returns the existing order and rotates the unverified handover code instead of creating another order.
+- Customer funds for store orders are transferred directly to the merchant; the API does not collect or hold them.
+- Order status updates cannot be performed by direct table update grants.
+- No endpoint marks a payment as verified without the merchant/owner workflow; that workflow is the next implementation slice.
 
 ## Not yet implemented
-Order creation, payment evidence, merchant order actions, courier offers, location updates, QR verification, public tracking, ledger, chat and AI endpoints are not live. They must not be represented as successful operations until implemented and tested.
+Receipt image upload, merchant payment verification, merchant order board, courier offers/dispatch, GPS streaming, public family tracking, errand checkout, refunds, bank reconciliation, chat, AI and WhatsApp are not live.
