@@ -1,0 +1,9 @@
+{
+  "rewrites": [
+    { "source": "/customer/:path*", "destination": "/" },
+    { "source": "/courier/:path*", "destination": "/" },
+    { "source": "/merchant/:path*", "destination": "/" },
+    { "source": "/admin/:path*", "destination": "/" },
+    { "source": "/track/:path*", "destination": "/" }
+  ]
+}
