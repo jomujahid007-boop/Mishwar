@@ -647,6 +647,35 @@ for each row execute function public.prevent_profile_role_change();
 
 -- Atomic optimistic-lock state transition. The private SECURITY DEFINER function
 -- is narrowly scoped, validates the caller and never accepts a client-supplied actor id.
+create or replace function private.post_order_delivery_ledger(p_order_id uuid)
+returns uuid
+language plpgsql security definer
+set search_path=pg_catalog,public,private,pg_temp
+as $mishwar$
+declare
+  v_order public.orders;
+  v_journal uuid;
+  v_receivable bigint;
+begin
+  select * into v_order from public.orders where id=p_order_id for update;
+  if not found or v_order.status<>'DELIVERED' then raise exception 'ORDER_NOT_DELIVERED'; end if;
+  select id into v_journal from public.ledger_journals where event_type='ORDER_DELIVERED' and reference_id=p_order_id::text;
+  if found then return v_journal; end if;
+  v_receivable:=v_order.delivery_fee_sdg+v_order.tip_sdg;
+  if v_receivable<=0 then return null; end if;
+  insert into public.ledger_journals(event_type,reference_id,description,created_by)
+  values('ORDER_DELIVERED',p_order_id::text,'تسوية حصة التوصيل ومستحقات المندوب للطلب '||v_order.order_number,v_order.courier_user_id)
+  returning id into v_journal;
+  insert into public.ledger_lines(journal_id,account_code,debit_sdg,credit_sdg)
+  values
+    (v_journal,'STORE_RECEIVABLE',v_receivable,0),
+    (v_journal,'PLATFORM_DELIVERY_SHARE',0,v_order.platform_share_sdg),
+    (v_journal,'COURIER_PAYABLE',0,v_order.courier_share_sdg+v_order.tip_sdg);
+  return v_journal;
+end;
+$mishwar$;
+revoke all on function private.post_order_delivery_ledger(uuid) from public,anon,authenticated;
+
 create or replace function private.transition_order(
   p_order_id uuid,
   p_expected_status public.order_status,
@@ -713,6 +742,7 @@ begin
   if not found then raise exception 'ORDER_STATE_CONFLICT'; end if;
   insert into public.order_events(order_id,from_status,to_status,actor_user_id,reason)
    values(p_order_id,p_expected_status,p_next_status,v_actor,p_reason);
+  if p_next_status='DELIVERED' then perform private.post_order_delivery_ledger(p_order_id); end if;
   return v_order;
 end;
 $$;
@@ -862,13 +892,14 @@ begin
   v_distance_km := round((v_straight_km * 1.3)::numeric,1);
   if v_distance_km > 25 then raise exception 'MAX_DELIVERY_DISTANCE_EXCEEDED'; end if;
 
-  if v_distance_km <= 3 then v_fee:=10000; v_courier_percent:=40;
-  elsif v_distance_km <= 5 then v_fee:=15000; v_courier_percent:=40;
-  elsif v_distance_km <= 8 then v_fee:=22000; v_courier_percent:=50;
-  elsif v_distance_km <= 12 then v_fee:=27000; v_courier_percent:=50;
-  elsif v_distance_km <= 15 then v_fee:=32000; v_courier_percent:=60;
-  else v_fee:=32000 + ceil(v_distance_km-15)::bigint*3000; v_courier_percent:=60;
+  if v_distance_km <= 3 then v_fee:=10000;
+  elsif v_distance_km <= 5 then v_fee:=15000;
+  elsif v_distance_km <= 8 then v_fee:=22000;
+  elsif v_distance_km <= 12 then v_fee:=27000;
+  elsif v_distance_km <= 15 then v_fee:=32000;
+  else v_fee:=32000 + ceil(v_distance_km-15)::bigint*3000;
   end if;
+  v_courier_percent:=35;
   v_courier_share := (v_fee * v_courier_percent) / 100;
   v_platform_share := v_fee - v_courier_share;
   v_total := v_subtotal + v_fee + p_tip_sdg;
