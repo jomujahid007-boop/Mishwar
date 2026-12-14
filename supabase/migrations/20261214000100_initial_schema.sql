@@ -860,7 +860,7 @@ begin
     'platform_share_sdg',v_platform_share,'payment_status','pending'
   );
 end;
-$;
+$$;
 revoke all on function private.create_store_order(uuid,uuid,jsonb,bigint,text) from public,anon;
 grant execute on function private.create_store_order(uuid,uuid,jsonb,bigint,text) to authenticated;
 
