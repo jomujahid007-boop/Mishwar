@@ -513,7 +513,7 @@ create table public.files (
 create or replace function public.check_ledger_journal_balance() returns trigger
 language plpgsql
 set search_path = public, pg_temp
-as $
+as $$
 declare
   v_journal uuid;
   v_count integer;
@@ -530,7 +530,7 @@ begin
   end if;
   return null;
 end;
-$;
+$$;
 create constraint trigger ledger_journal_must_balance
 after insert on public.ledger_journals
 deferrable initially deferred for each row execute function public.check_ledger_journal_balance();
