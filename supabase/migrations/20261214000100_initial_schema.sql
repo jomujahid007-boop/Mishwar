@@ -772,9 +772,9 @@ do $$
 declare t text;
 begin
   foreach t in array array[
-    'store_hours','categories','products','option_groups','options','courier_devices','courier_locations','offers','ratings','receipts','fraud_events',
+    'store_hours','categories','products','option_groups','options','courier_profiles','courier_devices','courier_locations','offers','ratings','receipts','fraud_events',
     'statement_payments','deposits','refunds','reconciliations','chat_threads','chat_messages','support_tickets','disputes','dispute_events','complaints',
-    'promos','ad_campaigns','badges','push_subscriptions','jobs','files'
+    'promos','ad_campaigns','badges','push_subscriptions','jobs','files','ledger_accounts','ledger_journals','ledger_lines','statements','payouts'
   ] loop
     execute format('create policy owner_all on public.%I for all to authenticated using (public.current_app_role() = ''owner'') with check (public.current_app_role() = ''owner'')', t);
   end loop;
