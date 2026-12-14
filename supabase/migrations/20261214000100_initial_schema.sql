@@ -718,7 +718,7 @@ create or replace function private.create_store_order(
 language plpgsql
 security definer
 set search_path = pg_catalog, public, auth, private, pg_temp
-as $
+as $$
 declare
   v_actor uuid := auth.uid();
   v_store public.stores;
