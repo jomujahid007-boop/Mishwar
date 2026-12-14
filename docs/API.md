@@ -19,7 +19,13 @@ Protected routes require `Authorization: Bearer <Supabase access token>`. The pu
 - `POST /admin/stores/:id/verify-payment-profile` — owner-only approval of merchant payment details.
 - `GET /merchant/stores` — stores owned by the authenticated merchant.
 - `GET /merchant/orders` — orders for owned stores, with short-lived signed receipt previews.
-- `GET /courier/offers` — unexpired offers assigned to the current courier.
+- `GET /courier/offers` — unexpired offers assigned to the current courier, with a delivery-address snapshot.
+- `POST /courier/offers/:id/respond` — accept or decline a time-limited dispatch offer.
+- `POST /courier/availability` — go online/offline after approval.
+- `GET /courier/earnings` — delivered-order earnings, tips and recorded payouts.
+- `POST /courier/emergency` — records an incident, pauses new offers by setting the courier offline, and alerts the Mishwar admin queue; it does not call emergency services.
+- `GET /admin/overview`, `/admin/couriers`, `/admin/orders/ready`, `/admin/incidents` — owner/admin operational queues.
+- `POST /admin/orders/:id/dispatch` — create a 90-second offer for an approved online courier.
 - `POST /courier/location` — append a GPS point for an approved courier.
 - `GET /orders/:id` — order details visible to its customer, merchant, assigned courier or owner.
 - `POST /orders` — server-priced store checkout. Body: `{store_id,address_id,items:[{product_id,quantity}],tip_sdg,idempotency_key}`. The database recalculates prices and delivery fee, freezes the courier/platform split, creates an order event, and returns a one-time 4-digit handover code. Payment remains pending until the store verifies the bank transfer.
