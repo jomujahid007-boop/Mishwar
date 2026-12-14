@@ -1055,6 +1055,7 @@ begin
   select exists(select 1 from public.staff_permissions p where p.staff_user_id=v_actor and p.area in ('finance','orders') and p.can_manage=true
     and (not exists(select 1 from public.staff_cities sc where sc.staff_user_id=v_actor)
       or exists(select 1 from public.staff_cities sc where sc.staff_user_id=v_actor and sc.city_id=v_order.city_id))) into v_staff_allowed;
+  if v_role='owner' then perform private.require_owner_mfa(); end if;
   if v_role<>'owner' and not v_store_owner and not (v_role='staff' and v_staff_allowed) then raise exception 'PAYMENT_VERIFICATION_FORBIDDEN'; end if;
   if v_order.status<>'PLACED' or v_order.payment_status not in ('pending','rejected') then raise exception 'ORDER_NOT_AWAITING_PAYMENT'; end if;
   select * into v_receipt from public.receipts where id=p_receipt_id and order_id=p_order_id and verification_status='pending' for update;
@@ -1081,6 +1082,7 @@ declare v_actor uuid:=auth.uid();
 begin
   if v_actor is null or coalesce(auth.jwt()->'app_metadata'->>'role','')<>'owner'
      or not exists(select 1 from public.profiles p where p.id=v_actor and p.role='owner' and p.status='active') then raise exception 'OWNER_REQUIRED'; end if;
+  perform private.require_owner_mfa();
   update public.store_payment_profiles set is_verified=true,verified_at=now() where store_id=p_store_id;
   if not found then raise exception 'PAYMENT_PROFILE_NOT_FOUND'; end if;
   insert into public.audit_logs(actor_user_id,action,target_type,target_id,after_data)
@@ -1134,6 +1136,17 @@ $mishwar$;
 revoke all on function private.set_courier_online(boolean) from public,anon;
 grant execute on function private.set_courier_online(boolean) to authenticated;
 
+create or replace function private.require_owner_mfa()
+returns void
+language plpgsql stable
+set search_path=pg_catalog,auth,private,pg_temp
+as $mishwar$
+begin
+  if coalesce(auth.jwt()->>'aal','aal1')<>'aal2' then raise exception 'OWNER_MFA_REQUIRED'; end if;
+end;
+$mishwar$;
+revoke all on function private.require_owner_mfa() from public,anon,authenticated;
+
 create or replace function private.create_dispatch_offer(p_order_id uuid,p_courier_user_id uuid)
 returns public.offers language plpgsql security definer
 set search_path=pg_catalog,public,auth,private,pg_temp
@@ -1149,6 +1162,7 @@ begin
   select exists(select 1 from public.staff_permissions p where p.staff_user_id=v_actor and p.area='orders' and p.can_manage=true
     and (not exists(select 1 from public.staff_cities sc where sc.staff_user_id=v_actor)
       or exists(select 1 from public.staff_cities sc where sc.staff_user_id=v_actor and sc.city_id=(select city_id from public.orders where id=p_order_id)))) into v_allowed;
+  if v_role='owner' then perform private.require_owner_mfa(); end if;
   if v_role<>'owner' and not (v_role='staff' and v_allowed) then raise exception 'DISPATCH_FORBIDDEN'; end if;
   select * into v_order from public.orders where id=p_order_id for update;
   if not found or v_order.status<>'READY' or v_order.courier_user_id is not null then raise exception 'ORDER_NOT_READY_FOR_DISPATCH'; end if;
