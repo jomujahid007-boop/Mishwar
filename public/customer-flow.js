@@ -255,6 +255,7 @@ function courierHistoryPage() {
 let supabaseMfaClient=null;
 let courierPollTimer=null;
 let courierLocationTimer=null;
+let adminPollTimer=null;
 async function getSupabaseMfaClient() {
   if(!supabaseMfaClient) {
     const sdk=await import("https://esm.sh/@supabase/supabase-js@2.120.0");
@@ -335,6 +336,14 @@ function adminPaymentProfilesPage() {
 function stopCourierLive() {
   if(courierPollTimer){clearInterval(courierPollTimer);courierPollTimer=null;}
   if(courierLocationTimer){clearInterval(courierLocationTimer);courierLocationTimer=null;}
+}
+function stopAdminLive(){if(adminPollTimer){clearInterval(adminPollTimer);adminPollTimer=null;}}
+function startAdminLive(path,rerender){
+  if(!path.startsWith("/admin")){stopAdminLive();return;}
+  if(!adminPollTimer)adminPollTimer=setInterval(async()=>{
+    state.adminAttempted=false;
+    await loadAdminData(rerender);
+  },15000);
 }
 function startCourierLive(path,rerender) {
   if(!path.startsWith("/courier")||!state.courierProfile?.is_online){stopCourierLive();return;}
@@ -447,7 +456,7 @@ async function afterRender(path,rerender,navigate) {
   }
   if (path.startsWith("/merchant")) await loadMerchantData(rerender);
   if (path.startsWith("/courier")) { await loadCourierData(rerender); startCourierLive(path,rerender); } else stopCourierLive();
-  if (path.startsWith("/admin")) await loadAdminData(rerender);
+  if (path.startsWith("/admin")) { await loadAdminData(rerender); startAdminLive(path,rerender); } else stopAdminLive();
   if (path==="/admin/security/mfa") { try { await loadMfa(); } catch(e) { state.mfaError=e.message||"تعذر تحميل المصادقة الثنائية."; } rerender(); }
   if (path.startsWith("/customer/store/")) await loadStore(decodeURIComponent(path.split("/").pop()),rerender);
   if (path==="/customer/cart"||path==="/customer/addresses") await loadAddresses(rerender);
