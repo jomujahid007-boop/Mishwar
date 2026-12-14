@@ -48,7 +48,9 @@ async function loadCatalog(){
  }catch{state.catalogStatus='error'}
  render();
 }
-window.addEventListener('popstate',render);\ndocument.addEventListener('click',e=>{const store=e.target.closest('[data-store-slug]');if(store){navigate('/customer/store/'+encodeURIComponent(store.dataset.storeSlug));return}void MishwarFlow.handleClick(e,navigate,render)});\ndocument.addEventListener('submit',e=>{void MishwarFlow.handleSubmit(e,navigate)});
+window.addEventListener('popstate',render);
+document.addEventListener('click',e=>{const store=e.target.closest('[data-store-slug]');if(store){navigate('/customer/store/'+encodeURIComponent(store.dataset.storeSlug));return}void MishwarFlow.handleClick(e,navigate,render)});
+document.addEventListener('submit',e=>{void MishwarFlow.handleSubmit(e,navigate)});
 if('serviceWorker'in navigator)window.addEventListener('load',()=>navigator.serviceWorker.register('/sw.js').catch(()=>{}));
 render();
 if(path()==='/customer'||path()==='/')void loadCatalog();
