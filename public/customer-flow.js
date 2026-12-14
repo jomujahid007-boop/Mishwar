@@ -497,7 +497,7 @@ async function submit(event,navigate) {
       if(verified.error)throw verified.error;
       const current=await client.auth.getSession();
       if(current.data.session)saveSession(current.data.session);
-      state.profile=null; await profile(); state.mfaEnroll=null;state.mfaChallengeId="";state.mfaFactorId="";state.mfaLoaded=false;
+      state.profile=null; await profile(); state.mfaEnroll=null;state.mfaChallengeId="";state.mfaFactorId="";state.mfaLoaded=false;state.adminAttempted=false;
       await loadMfa(); notice("تم التحقق من المصادقة الثنائية. يمكنك الآن استخدام إجراءات المالك.");
     } catch(e) { state.mfaError=e.message||"رمز التحقق غير صحيح."; }
     state.busy=false; navigate(state.mfaAal?.currentLevel==="aal2"?"/admin":"/admin/security/mfa"); return true;
