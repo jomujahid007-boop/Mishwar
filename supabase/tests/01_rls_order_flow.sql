@@ -186,9 +186,7 @@ end $$;
 
 set request.jwt.claim.sub = '33333333-3333-4333-8333-333333333333';
 set request.jwt.claims = '{"sub":"33333333-3333-4333-8333-333333333333","app_metadata":{"role":"courier"}}';
-select public.bind_courier_device(repeat('a',64));
-select public.bind_courier_device(repeat('b',64));
-do $$ declare v_offer uuid; v_result jsonb; begin
+do $ declare v_offer uuid; v_result jsonb; begin
   select id into v_offer from public.offers where order_id='66666666-6666-4666-8666-666666666666' and courier_user_id=auth.uid();
   v_result := public.respond_to_offer(v_offer,'accepted');
   if v_result->>'accepted'<>'true' then raise exception 'DISPATCH_OFFER_NOT_ACCEPTED'; end if;
