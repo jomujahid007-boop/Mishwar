@@ -150,7 +150,7 @@ do $$ declare v_journal uuid; begin
   end;
 end $$;
 
-do $ declare n integer; status_value public.order_status; attempts integer; begin
+do $$ declare n integer; status_value public.order_status; attempts integer; begin
   select status into status_value from public.orders where id='66666666-6666-4666-8666-666666666666';
   if status_value <> 'DELIVERED' then raise exception 'ORDER_FLOW_DID_NOT_COMPLETE'; end if;
   select count(*) into n from public.order_events where order_id='66666666-6666-4666-8666-666666666666';
