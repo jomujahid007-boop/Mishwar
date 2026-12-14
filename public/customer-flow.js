@@ -314,7 +314,7 @@ async function click(event,navigate,rerender) {
       const addressId=document.querySelector("#flow-address")?.value;
       if (!addressId) throw new Error("ADDRESS_NOT_FOUND");
       const tip=Number(document.querySelector("#flow-tip")?.value||0);
-      const key=localStorage.getItem("mishwar-checkout-key")||crypto.randomUUID();
+      const key=localStorage.getItem("mishwar-checkout-key")||uuid();
       localStorage.setItem("mishwar-checkout-key",key);
       const result=await api("/orders",{method:"POST",body:{
         store_id:state.cart.storeId,address_id:addressId,
