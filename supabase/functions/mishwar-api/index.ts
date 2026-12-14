@@ -19,6 +19,8 @@ function safeError(message: string) {
     "STORE_NOT_AVAILABLE", "ADDRESS_NOT_FOUND", "CITY_NOT_AVAILABLE", "STORE_LOCATION_UNAVAILABLE",
     "INVALID_TIP", "INVALID_IDEMPOTENCY_KEY", "INVALID_ORDER_ITEMS", "INVALID_ORDER_ITEM",
     "PRODUCT_NOT_AVAILABLE", "MINIMUM_ORDER_NOT_MET", "MAX_DELIVERY_DISTANCE_EXCEEDED",
+    "STORE_PAYMENT_DETAILS_MISSING", "ORDER_NOT_AWAITING_PAYMENT", "RECEIPT_AMOUNT_MISMATCH",
+    "DUPLICATE_RECEIPT", "PAYMENT_VERIFICATION_FORBIDDEN", "RECEIPT_NOT_FOUND", "ACCOUNT_NOT_ACTIVE",
   ];
   return known.find((code) => message.includes(code)) ?? "REQUEST_FAILED";
 }
@@ -174,6 +176,15 @@ Deno.serve(async (request: Request) => {
       return reply(201, { accepted: true, recorded_at: new Date().toISOString() });
     }
 
+    if (request.method === "GET" && route.endsWith("/orders")) {
+      await requireUser(client, request);
+      const { data, error } = await client.from("orders")
+        .select("id,order_number,store_id,order_type,status,payment_status,items_subtotal_sdg,delivery_fee_sdg,tip_sdg,total_sdg,payment_details_snapshot,created_at,order_items(product_name_snapshot,quantity,unit_price_sdg,line_total_sdg),receipts(id,amount_sdg,transaction_reference,verification_status,created_at)")
+        .order("created_at", { ascending: false }).limit(50);
+      if (error) return reply(503, { error: "ORDERS_UNAVAILABLE" });
+      return reply(200, { orders: data ?? [] });
+    }
+
     if (request.method === "GET" && route.endsWith("/me")) {
       const user = await requireUser(client, request);
       const { data: profile, error } = await client.from("profiles")
@@ -187,11 +198,42 @@ Deno.serve(async (request: Request) => {
       const user = await requireUser(client, request);
       const orderId = segments.at(-1)!;
       const { data, error } = await client.from("orders")
-        .select("id,order_number,order_type,status,payment_status,items_subtotal_sdg,delivery_fee_sdg,tip_sdg,total_sdg,courier_percent,courier_share_sdg,platform_share_sdg,distance_km,created_at,updated_at,order_items(id,product_name_snapshot,quantity,unit_price_sdg,line_total_sdg)")
+        .select("id,order_number,store_id,order_type,status,payment_status,payment_details_snapshot,items_subtotal_sdg,delivery_fee_sdg,tip_sdg,total_sdg,courier_percent,courier_share_sdg,platform_share_sdg,distance_km,created_at,updated_at,order_items(id,product_name_snapshot,quantity,unit_price_sdg,line_total_sdg),receipts(id,amount_sdg,transaction_reference,verification_status,created_at)")
         .eq("id", orderId).maybeSingle();
       if (error) return reply(503, { error: "ORDER_UNAVAILABLE" });
       if (!data) return reply(404, { error: "ORDER_NOT_FOUND" });
       return reply(200, { order: data, viewer_id: user.id });
+    }
+
+    if (request.method === "POST" && segments.at(-1) === "receipt" && segments.at(-3) === "orders") {
+      const user = await requireUser(client, request);
+      const orderId = segments.at(-2)!;
+      const form = await request.formData();
+      const file = form.get("file");
+      const amount = Number(form.get("amount_sdg"));
+      const reference = String(form.get("transaction_reference") ?? "").trim();
+      if (!(file instanceof File) || file.size < 1 || file.size > 10 * 1024 * 1024 ||
+          !["image/jpeg","image/png","image/webp","application/pdf"].includes(file.type) ||
+          !Number.isSafeInteger(amount) || amount <= 0 || reference.length < 3 || reference.length > 120) {
+        return reply(400, { error: "INVALID_RECEIPT_UPLOAD" });
+      }
+      const extension = ({ "image/jpeg":"jpg", "image/png":"png", "image/webp":"webp", "application/pdf":"pdf" } as Record<string,string>)[file.type];
+      const digest = await crypto.subtle.digest("SHA-256", await file.arrayBuffer());
+      const hash = Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2,"0")).join("");
+      const path = user.id + "/" + orderId + "/" + crypto.randomUUID() + "." + extension;
+      const { error: uploadError } = await client.storage.from("mishwar-private")
+        .upload(path, file, { contentType: file.type, upsert: false });
+      if (uploadError) return reply(400, { error: "RECEIPT_UPLOAD_FAILED" });
+      const { data, error } = await client.rpc("register_receipt", {
+        p_order_id: orderId, p_private_path: path, p_sha256_hash: hash,
+        p_transaction_reference: reference, p_amount_sdg: amount,
+      });
+      if (error || data?.accepted !== true) {
+        await client.storage.from("mishwar-private").remove([path]);
+        if (data?.reason === "DUPLICATE_RECEIPT") return reply(409, { error: "DUPLICATE_RECEIPT", blocked: data.blocked });
+        return reply(400, { error: error ? safeError(error.message) : "RECEIPT_NOT_ACCEPTED" });
+      }
+      return reply(201, { receipt: data });
     }
 
     if (request.method === "POST" && segments.at(-1) === "orders") {
@@ -212,6 +254,55 @@ Deno.serve(async (request: Request) => {
       });
       if (error) return reply(400, { error: safeError(error.message) });
       return reply(data?.replayed ? 200 : 201, { order: data });
+    }
+
+    if (request.method === "POST" && segments.at(-1) === "verify-payment" && segments.at(-3) === "orders" && segments.at(-4) === "merchant") {
+      await requireUser(client, request);
+      const orderId = segments.at(-2)!;
+      const body = await readJson(request);
+      if (!body || typeof body.receipt_id !== "string" || !["verified","rejected"].includes(String(body.decision))) {
+        return reply(400, { error: "INVALID_PAYMENT_DECISION" });
+      }
+      const { data, error } = await client.rpc("verify_order_payment", {
+        p_order_id: orderId, p_receipt_id: body.receipt_id,
+        p_decision: body.decision, p_reason: typeof body.reason === "string" ? body.reason.slice(0,300) : null,
+      });
+      if (error) return reply(403, { error: safeError(error.message) });
+      return reply(200, { order: data });
+    }
+
+    if (request.method === "GET" && segments.at(-3) === "stores" && segments.at(-1) === "payment-profile" && segments.at(-4) === "merchant") {
+      await requireUser(client, request);
+      const storeId = segments.at(-2)!;
+      const { data, error } = await client.from("store_payment_profiles")
+        .select("store_id,bank_name,account_name,account_number,transfer_instructions,is_verified,verified_at,updated_at")
+        .eq("store_id", storeId).maybeSingle();
+      if (error) return reply(503, { error: "PAYMENT_PROFILE_UNAVAILABLE" });
+      return reply(200, { payment_profile: data });
+    }
+
+    if (request.method === "POST" && segments.at(-3) === "stores" && segments.at(-1) === "payment-profile" && segments.at(-4) === "merchant") {
+      await requireUser(client, request);
+      const storeId = segments.at(-2)!;
+      const body = await readJson(request);
+      if (!body || typeof body.bank_name !== "string" || typeof body.account_name !== "string" || typeof body.account_number !== "string") {
+        return reply(400, { error: "INVALID_PAYMENT_PROFILE" });
+      }
+      const { data, error } = await client.from("store_payment_profiles").upsert({
+        store_id: storeId, bank_name: body.bank_name.trim(), account_name: body.account_name.trim(),
+        account_number: body.account_number.trim(),
+        transfer_instructions: typeof body.transfer_instructions === "string" ? body.transfer_instructions.slice(0,500) : null,
+      }, { onConflict: "store_id" }).select("store_id,bank_name,account_name,account_number,transfer_instructions,is_verified,verified_at").single();
+      if (error) return reply(400, { error: "PAYMENT_PROFILE_NOT_SAVED" });
+      return reply(200, { payment_profile: data });
+    }
+
+    if (request.method === "POST" && segments.at(-1) === "verify-payment-profile" && segments.at(-3) === "stores" && segments.at(-4) === "admin") {
+      await requireUser(client, request);
+      const storeId = segments.at(-2)!;
+      const { data, error } = await client.rpc("verify_store_payment_profile", { p_store_id: storeId });
+      if (error) return reply(403, { error: safeError(error.message) });
+      return reply(200, { verified: data === true });
     }
 
     if (request.method === "POST" && segments.at(-1) === "transition" && segments.length >= 4) {

@@ -13,6 +13,10 @@ Protected routes require `Authorization: Bearer <Supabase access token>`. The pu
 - `GET /catalog/stores/:id/products` — available, non-demo products for a store.
 - `GET /addresses` / `POST /addresses` — authenticated user's saved delivery addresses. Coordinates are validated server-side.
 - `GET /orders` — orders visible to the current authenticated user under RLS.
+- `POST /orders/:id/receipt` — multipart upload of a receipt image/PDF to a private bucket; amount, SHA-256 and transfer reference are checked server-side.
+- `POST /merchant/orders/:id/verify-payment` — store owner/authorized finance staff verifies or rejects a specific receipt.
+- `GET /merchant/stores/:id/payment-profile` / `POST /merchant/stores/:id/payment-profile` — manage bank transfer instructions. Any bank-detail edit invalidates previous owner verification.
+- `POST /admin/stores/:id/verify-payment-profile` — owner-only approval of merchant payment details.
 - `GET /merchant/orders` — orders for stores owned by the current merchant.
 - `GET /courier/offers` — unexpired offers assigned to the current courier.
 - `POST /courier/location` — append a GPS point for an approved courier.
@@ -28,4 +32,4 @@ Protected routes require `Authorization: Bearer <Supabase access token>`. The pu
 - No endpoint marks a payment as verified without the merchant/owner workflow; that workflow is the next implementation slice.
 
 ## Not yet implemented
-Receipt image upload, merchant payment verification, merchant order board, courier offers/dispatch, GPS streaming, public family tracking, errand checkout, refunds, bank reconciliation, chat, AI and WhatsApp are not live.
+Merchant order-board UI, courier offer acceptance/dispatch, GPS streaming, public family tracking, errand checkout, refunds, bank reconciliation, chat, AI and WhatsApp are not live.
