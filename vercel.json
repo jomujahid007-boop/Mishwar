@@ -4,6 +4,8 @@
     { "source": "/courier/:path*", "destination": "/" },
     { "source": "/merchant/:path*", "destination": "/" },
     { "source": "/admin/:path*", "destination": "/" },
-    { "source": "/track/:path*", "destination": "/" }
+    { "source": "/track/:path*", "destination": "/" },
+    { "source": "/login/:path*", "destination": "/" },
+    { "source": "/register/:path*", "destination": "/" }
   ]
 }
