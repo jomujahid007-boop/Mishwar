@@ -233,7 +233,7 @@ async function afterRender(path,rerender,navigate) {
   if (path==="/customer/cart"||path==="/customer/addresses") await loadAddresses(rerender);
   if (path==="/customer/orders") await loadOrders(rerender);
   if (path==="/customer/account") await loadProfile();
-  if (path.startsWith("/customer/order/")) await loadOrder(decodeURIComponent(path.split("/").at(-1)),rerender);
+  if (path.startsWith("/customer/order/")) await loadOrder(decodeURIComponent(path.split("/").pop()),rerender);
 }
 async function submit(event,navigate) {
   const form=event.target;
