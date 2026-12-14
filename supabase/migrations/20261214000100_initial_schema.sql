@@ -752,7 +752,8 @@ begin
   if coalesce(auth.jwt()->>'aal','aal1')<>'aal2' then raise exception 'OWNER_MFA_REQUIRED'; end if;
 end;
 $mishwar$;
-revoke all on function private.require_owner_mfa() from public,anon,authenticated;
+revoke all on function private.require_owner_mfa() from public,anon;
+grant execute on function private.require_owner_mfa() to authenticated;
 
 create or replace function private.transition_order(
   p_order_id uuid,
