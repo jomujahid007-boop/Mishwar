@@ -1193,15 +1193,16 @@ create or replace function private.record_courier_emergency(p_reason text,p_orde
 returns uuid language plpgsql security definer
 set search_path=pg_catalog,public,auth,private,pg_temp
 as $mishwar$
-declare v_actor uuid:=auth.uid(); v_incident uuid;
+declare v_actor uuid:=auth.uid(); v_incident uuid; v_active_order uuid;
 begin
   if v_actor is null or not exists(select 1 from public.profiles p join public.courier_profiles cp on cp.user_id=p.id
     where p.id=v_actor and p.role='courier' and p.status='active' and cp.approval_status='approved') then raise exception 'COURIER_NOT_APPROVED'; end if;
   if p_reason is null or length(trim(p_reason))<3 then raise exception 'INCIDENT_REASON_REQUIRED'; end if;
   if p_order_id is not null and not exists(select 1 from public.orders o where o.id=p_order_id and o.courier_user_id=v_actor and o.status in ('ASSIGNED','PICKED_UP','ON_THE_WAY')) then raise exception 'INCIDENT_ORDER_NOT_ASSIGNED'; end if;
+  if p_order_id is null then select id into v_active_order from public.orders where courier_user_id=v_actor and status in ('ASSIGNED','PICKED_UP','ON_THE_WAY') order by updated_at desc limit 1; end if;
   update public.courier_profiles set is_online=false where user_id=v_actor;
   insert into public.incidents(user_id,order_id,reason,latitude,longitude)
-  values(v_actor,p_order_id,left(trim(p_reason),500),p_latitude,p_longitude) returning id into v_incident;
+  values(v_actor,coalesce(p_order_id,v_active_order),left(trim(p_reason),500),p_latitude,p_longitude) returning id into v_incident;
   insert into public.audit_logs(actor_user_id,action,target_type,target_id,after_data)
   values(v_actor,'COURIER_EMERGENCY_REPORTED','incident',v_incident::text,jsonb_build_object('order_id',p_order_id));
   return v_incident;
