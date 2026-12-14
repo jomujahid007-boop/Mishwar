@@ -17,7 +17,8 @@ Protected routes require `Authorization: Bearer <Supabase access token>`. The pu
 - `POST /merchant/orders/:id/verify-payment` — store owner/authorized finance staff verifies or rejects a specific receipt.
 - `GET /merchant/stores/:id/payment-profile` / `POST /merchant/stores/:id/payment-profile` — manage bank transfer instructions. Any bank-detail edit invalidates previous owner verification.
 - `POST /admin/stores/:id/verify-payment-profile` — owner-only approval of merchant payment details.
-- `GET /merchant/orders` — orders for stores owned by the current merchant.
+- `GET /merchant/stores` — stores owned by the authenticated merchant.
+- `GET /merchant/orders` — orders for owned stores, with short-lived signed receipt previews.
 - `GET /courier/offers` — unexpired offers assigned to the current courier.
 - `POST /courier/location` — append a GPS point for an approved courier.
 - `GET /orders/:id` — order details visible to its customer, merchant, assigned courier or owner.

@@ -139,6 +139,14 @@ Deno.serve(async (request: Request) => {
       return reply(201, { address: data });
     }
 
+    if (request.method === "GET" && route.endsWith("/merchant/stores")) {
+      const user = await requireUser(client, request);
+      const { data, error } = await client.from("stores")
+        .select("id,name,slug,vertical,status,is_open,minimum_order_sdg").eq("owner_user_id", user.id).order("name");
+      if (error) return reply(503, { error: "MERCHANT_STORES_UNAVAILABLE" });
+      return reply(200, { stores: data ?? [] });
+    }
+
     if (request.method === "GET" && route.endsWith("/merchant/orders")) {
       const user = await requireUser(client, request);
       const { data: stores, error: storeError } = await client.from("stores")
@@ -147,10 +155,18 @@ Deno.serve(async (request: Request) => {
       const ids = (stores ?? []).map((store) => store.id);
       if (!ids.length) return reply(200, { orders: [] });
       const { data, error } = await client.from("orders")
-        .select("id,order_number,store_id,status,payment_status,items_subtotal_sdg,delivery_fee_sdg,total_sdg,created_at,order_items(product_name_snapshot,quantity,unit_price_sdg,line_total_sdg),receipts(id,amount_sdg,transaction_reference,verification_status,created_at)")
+        .select("id,order_number,store_id,status,payment_status,items_subtotal_sdg,delivery_fee_sdg,total_sdg,created_at,order_items(product_name_snapshot,quantity,unit_price_sdg,line_total_sdg),receipts(id,amount_sdg,transaction_reference,verification_status,private_path,created_at)")
         .in("store_id", ids).order("created_at", { ascending: false }).limit(100);
       if (error) return reply(503, { error: "MERCHANT_ORDERS_UNAVAILABLE" });
-      return reply(200, { orders: data ?? [] });
+      const orders = await Promise.all((data ?? []).map(async (order) => ({
+        ...order,
+        receipts: await Promise.all((order.receipts ?? []).map(async (receipt) => {
+          const { data: signed } = await client.storage.from("mishwar-private").createSignedUrl(receipt.private_path, 300);
+          const { private_path, ...safeReceipt } = receipt;
+          return { ...safeReceipt, preview_url: signed?.signedUrl ?? null };
+        })),
+      })));
+      return reply(200, { orders });
     }
 
     if (request.method === "GET" && route.endsWith("/courier/offers")) {
