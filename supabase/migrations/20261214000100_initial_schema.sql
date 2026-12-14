@@ -1318,7 +1318,7 @@ begin
   ] loop
     execute format('alter table public.%I enable row level security', t);
   end loop;
-end $$;
+end; $;
 
 create policy profiles_read_self_or_owner on public.profiles for select to authenticated
 using (id=auth.uid() or public.current_app_role()='owner');
@@ -1409,7 +1409,7 @@ begin
   ] loop
     execute format('create policy owner_all on public.%I for all to authenticated using (public.current_app_role() = ''owner'') with check (public.current_app_role() = ''owner'')', t);
   end loop;
-end $$;
+end; $;
 
 -- Explicit table grants are required on new Supabase projects with Data API auto-exposure disabled.
 grant select,insert,update,delete on all tables in schema public to authenticated;
@@ -1420,6 +1420,3 @@ grant select on public.cities,public.stores,public.categories,public.products to
 revoke insert,update,delete on public.orders,public.order_items,public.order_events from authenticated;
 revoke insert on public.receipts from authenticated;
  
--- All order writes and receipt registration must pass through the private transactional functions.
-revoke insert,update,delete on public.orders,public.order_items,public.order_events from authenticated;
-revoke insert on public.receipts from authenticated;
