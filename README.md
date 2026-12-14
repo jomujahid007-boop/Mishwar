@@ -14,9 +14,9 @@
 - Supabase Auth sign-in/sign-up screens and refreshable browser sessions.
 - Catalog browsing, one-merchant cart, address entry, server-priced order creation and idempotency.
 - Verified merchant bank-transfer profile snapshot, private receipt upload, SHA-256/transaction-reference duplicate checks, fraud strikes, merchant payment review and owner approval.
-- Central manual dispatch offers with a 90-second expiry, courier accept/decline, online/offline status, manual GPS point updates and emergency incident queue.
+- Central manual dispatch offers with a 60-second expiry, courier accept/decline, online/offline status, manual GPS point updates and emergency incident queue.
 - Guarded order state transitions and one-time four-digit delivery handover.
-- Double-entry delivery ledger posting on delivery: store receivable debit, platform 65% share credit, courier 35% payable credit (tip is included in courier payable).
+- Double-entry delivery ledger posting on delivery: store receivable debit, distance-banded courier/platform shares (40/60 up to 5 km, 50/50 above 5 through 12 km, 60/40 above 12 km), and tip credited 100% to the courier.
 - PostgreSQL schema, RLS, private functions, API Edge Function, local seed data and CI integration tests.
 
 ## Deployment status
@@ -44,7 +44,7 @@ npm run dev
 
 ## Important operational rules
 - Customer transfers store-order funds directly to the merchant. The platform does not claim to collect or hold those funds.
-- Delivery fee defaults to Driver 35% / Platform 65%; the split is frozen per order. The delivery ledger records a merchant receivable until the merchant settles it.
+- Courier/platform delivery-fee shares follow the specification's distance bands (40/60, 50/50, 60/40) and are frozen per order. Tips are 100% for the courier. The delivery ledger records a merchant receivable until the merchant settles it.
 - No COD, card gateway, Bankak API, WhatsApp Business API, map/routing provider, AI model or paid service is assumed.
 - Courier location updates are manual in this milestone; no background tracking is claimed.
 - Emergency reports enter the Mishwar admin incident queue; they do not call public emergency services.
