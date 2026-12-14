@@ -378,9 +378,15 @@ async function guard(path,navigate,rerender) {
   finally { state.roleCheck=""; }
 }
 async function afterRender(path,rerender,navigate) {
-  if (path.startsWith("/admin")||path.startsWith("/merchant")||path.startsWith("/courier")||
-      ["/customer/orders","/customer/addresses","/customer/account"].includes(path)||path.startsWith("/customer/order/")) {
+  const rolePath=path.startsWith("/admin")?"admin":path.startsWith("/merchant")?"merchant":path.startsWith("/courier")?"courier":null;
+  const protectedCustomer=["/customer/orders","/customer/addresses","/customer/account"].includes(path)||path.startsWith("/customer/order/");
+  if(rolePath||protectedCustomer) {
     await guard(path,navigate,rerender);
+    if(!state.session||!state.profile)return;
+    if(rolePath) {
+      const allowed=rolePath==="admin"?(state.profile.role==="owner"||state.profile.role==="staff"):state.profile.role===rolePath;
+      if(!allowed||state.profile.status!=="active")return;
+    } else if(state.profile.role!=="customer"||(state.profile.status!=="active"&&path!=="/customer/account")) return;
   }
   if (path.startsWith("/merchant")) await loadMerchantData(rerender);
   if (path.startsWith("/courier")) await loadCourierData(rerender);
