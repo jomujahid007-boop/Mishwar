@@ -1,0 +1,335 @@
+const sessionKey = "mishwar-session";
+const lastOrderKey = "mishwar-last-order";
+const state = {
+  session: readJson(localStorage.getItem(sessionKey)), profile: null, profilePromise: null,
+  store: null, products: [], storeSlug: "", storeLoading: false,
+  cart: { storeId: null, storeName: "", items: [] }, addresses: [], addressesLoaded: false,
+  orders: [], ordersLoaded: false, order: null, orderId: "", orderLoading: false,
+  notice: "", busy: false, roleCheck: ""
+};
+function readJson(value) { try { return value ? JSON.parse(value) : null; } catch { return null; } }
+function cfg() { return window.MISHWAR_CONFIG || {}; }
+function base() { const c=cfg(); return c.supabaseUrl && c.publishableKey ? c.supabaseUrl.replace(/\/$/,"") : ""; }
+function esc(value) { return String(value ?? "").replace(/[&<>"']/g, c => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[c])); }
+function money(value) { return new Intl.NumberFormat("ar-SD").format(Number(value || 0)) + " ج.س"; }
+function saveSession(session) { state.session=session; localStorage.setItem(sessionKey,JSON.stringify(session)); state.profile=null; }
+function clearSession() { state.session=null; state.profile=null; localStorage.removeItem(sessionKey); }
+function headers(extra) {
+  const h = new Headers(extra || {});
+  h.set("apikey",cfg().publishableKey || "");
+  if (state.session?.access_token) h.set("Authorization","Bearer "+state.session.access_token);
+  return h;
+}
+async function refresh() {
+  if (!state.session?.refresh_token || !base()) return false;
+  const response=await fetch(base()+"/auth/v1/token?grant_type=refresh_token",{
+    method:"POST",headers:{"apikey":cfg().publishableKey,"Content-Type":"application/json"},
+    body:JSON.stringify({refresh_token:state.session.refresh_token})
+  });
+  if (!response.ok) { clearSession(); return false; }
+  saveSession(await response.json()); return true;
+}
+async function api(path,options) {
+  if (!base()) throw new Error("BACKEND_NOT_CONFIGURED");
+  const opts=options||{}, h=headers(opts.headers);
+  let body=opts.body;
+  if (body && !(body instanceof FormData) && typeof body!=="string") {
+    h.set("Content-Type","application/json"); body=JSON.stringify(body);
+  }
+  let response=await fetch(base()+"/functions/v1/mishwar-api"+path,{...opts,headers:h,body});
+  if (response.status===401 && state.session?.refresh_token && await refresh()) {
+    const retryHeaders=headers(opts.headers);
+    if (body && !(body instanceof FormData) && typeof body!=="string") retryHeaders.set("Content-Type","application/json");
+    response=await fetch(base()+"/functions/v1/mishwar-api"+path,{...opts,headers:retryHeaders,body});
+  }
+  const data=await response.json().catch(()=>({error:"INVALID_SERVER_RESPONSE"}));
+  if (!response.ok) throw new Error(data.error || "REQUEST_FAILED");
+  return data;
+}
+async function authRequest(path,body) {
+  if (!base()) throw new Error("BACKEND_NOT_CONFIGURED");
+  const response=await fetch(base()+"/auth/v1/"+path,{
+    method:"POST",headers:{"apikey":cfg().publishableKey,"Content-Type":"application/json"},body:JSON.stringify(body)
+  });
+  const data=await response.json().catch(()=>({}));
+  if (!response.ok) throw new Error(data.msg || data.message || data.error_description || data.error || "AUTH_FAILED");
+  return data;
+}
+async function profile() {
+  if (state.profile) return state.profile;
+  if (!state.session) return null;
+  if (!state.profilePromise) state.profilePromise=api("/me").then(r=>{state.profile=r.profile;return state.profile;}).finally(()=>{state.profilePromise=null;});
+  return state.profilePromise;
+}
+function statusMessage(error) {
+  const map={
+    BACKEND_NOT_CONFIGURED:"الخدمات الخلفية لم تُربط بعد.", AUTH_REQUIRED:"سجّل الدخول أولاً.",
+    INVALID_SESSION:"انتهت جلسة الدخول. سجّل الدخول من جديد.", ACCOUNT_NOT_ACTIVE:"حسابك بانتظار اكتمال التحقق والموافقة.",
+    STORE_NOT_AVAILABLE:"المنشأة غير متاحة حالياً.", STORE_PAYMENT_DETAILS_MISSING:"المنشأة لم تعتمد بيانات التحويل البنكي بعد.",
+    ADDRESS_NOT_FOUND:"عنوان التوصيل غير موجود في حسابك.", PRODUCT_NOT_AVAILABLE:"أحد المنتجات لم يعد متاحاً.",
+    MINIMUM_ORDER_NOT_MET:"قيمة السلة أقل من الحد الأدنى للطلب.", MAX_DELIVERY_DISTANCE_EXCEEDED:"عنوان التوصيل خارج نطاق هذه المنشأة.",
+    DUPLICATE_RECEIPT:"تم رصد إيصال أو رقم تحويل مكرر. تمت إحالة العملية للمراجعة.",
+    RECEIPT_AMOUNT_MISMATCH:"قيمة الإيصال لا تطابق إجمالي الطلب.", ORDER_NOT_AWAITING_PAYMENT:"هذا الطلب لا ينتظر إثبات دفع حالياً."
+  };
+  return map[error?.message] || "تعذر إكمال العملية. راجع البيانات وحاول مرة أخرى.";
+}
+function notice(text) { state.notice=text; }
+function noticeHtml() { return state.notice ? '<div class="notice" id="flow-notice">'+esc(state.notice)+'</div>' : ""; }
+function field(label,name,placeholder,type) {
+  return '<label class="flow-field"><span>'+esc(label)+'</span><input name="'+esc(name)+'" type="'+(type||"text")+'" placeholder="'+esc(placeholder||"")+'" required /></label>';
+}
+function button(label,action,disabled) {
+  return '<button class="btn" type="button" data-flow-action="'+action+'" '+(disabled?"disabled":"")+'>'+esc(label)+'</button>';
+}
+function loginPage() {
+  const next=new URLSearchParams(location.search).get("next") || "/customer";
+  return '<section class="panel flow-panel"><div class="eyebrow">MISHWAR · تسجيل الدخول</div><h1>مرحباً بعودتك</h1><p class="sub">ادخل رقم الهاتف أو البريد وكلمة المرور.</p>'+noticeHtml()+
+    '<form id="flow-login-form" data-next="'+esc(next)+'">'+field("رقم الهاتف أو البريد الإلكتروني","identifier","+249… أو name@example.com")+
+    field("كلمة المرور","password","كلمة المرور","password")+
+    '<button class="btn" type="submit" '+(state.busy?"disabled":"")+'>دخول</button></form>'+
+    '<p class="sub" style="margin-top:16px">ليس لديك حساب؟ <a class="nav-item" href="/register">إنشاء حساب عميل</a></p></section>';
+}
+function registerPage() {
+  return '<section class="panel flow-panel"><div class="eyebrow">MISHWAR · حساب جديد</div><h1>أنشئ حساب العميل</h1><p class="sub">التسجيل لا يفعّل الطلبات قبل اكتمال التحقق من الحساب.</p>'+noticeHtml()+
+    '<form id="flow-register-form">'+field("الاسم","display_name","الاسم الكامل")+
+    field("رقم الهاتف","phone","+249…","tel")+
+    field("كلمة المرور","password","8 أحرف على الأقل","password")+
+    '<button class="btn" type="submit" '+(state.busy?"disabled":"")+'>إنشاء الحساب</button></form>'+
+    '<p class="sub" style="margin-top:16px">لديك حساب؟ <a class="nav-item" href="/login">تسجيل الدخول</a></p></section>';
+}
+function storePage() {
+  if (state.storeLoading) return '<section class="panel"><div class="empty-state">جاري تحميل قائمة المنشأة…</div></section>';
+  if (!state.store) return '<section class="panel"><div class="empty-state">لم يتم العثور على المنشأة أو أنها غير متاحة.</div>'+button("إعادة المحاولة","reload-store")+'</section>';
+  const products=state.products.map(p=>{
+    const blocked=!!p.requires_prescription;
+    return '<article class="store-card"><div class="store-art">'+(blocked?"💊":"🛍️")+'</div><div class="store-info"><strong>'+esc(p.name_ar)+'</strong><p>'+esc(p.description||"")+'</p><div class="store-meta"><span>'+money(p.price_sdg)+'</span><span class="store-tag">'+(blocked?"وصفة مطلوبة":"متاح")+'</span></div>'+
+      (blocked?'<small>الطلب متوقف حتى تفعيل التحقق من الوصفات الطبية.</small>':button("أضف للسلة","add-product").replace('data-flow-action="add-product"','data-flow-action="add-product" data-product-id="'+esc(p.id)+''))+
+      '</div></article>';
+  }).join("");
+  return '<section class="panel"><div class="eyebrow">MISHWAR · '+esc(state.store.vertical)+'</div><h1>'+esc(state.store.name)+'</h1><p class="sub">'+esc(state.store.description||state.store.address_text||"")+'</p>'+
+    '<div class="store-meta"><span>'+(state.store.is_verified?"✓ منشأة موثقة":"منشأة معتمدة")+'</span><span>الحد الأدنى '+money(state.store.minimum_order_sdg)+'</span></div>'+
+    '<div class="section-title"><h2>قائمة المنتجات</h2><small>الأسعار من قاعدة البيانات</small></div><div class="store-grid">'+(products||'<div class="empty-state">لا توجد منتجات متاحة حالياً.</div>')+'</div>'+
+    '<div class="section-title"><h2>سلتك</h2><small>'+state.cart.items.reduce((n,x)=>n+x.quantity,0)+' منتج</small></div>'+button("عرض السلة","open-cart")+'</section>'+noticeHtml();
+}
+function cartPage() {
+  if (!state.cart.items.length) return '<section class="panel flow-panel"><h1>سلة مشترياتك</h1><div class="empty-state">السلة فارغة حالياً.</div><a class="btn" href="/customer">تصفح المنشآت</a></section>';
+  const lines=state.cart.items.map(item=>'<div class="line"><div><strong>'+esc(item.name_ar)+'</strong><small>'+money(item.price_sdg)+'</small></div><div class="qty"><button type="button" data-flow-action="qty-minus" data-product-id="'+esc(item.id)+'">−</button><b>'+item.quantity+'</b><button type="button" data-flow-action="qty-plus" data-product-id="'+esc(item.id)+'">+</button></div><b>'+money(item.price_sdg*item.quantity)+'</b></div>').join("");
+  const addresses=state.addresses.map(a=>'<option value="'+esc(a.id)+'">'+esc(a.label)+' — '+esc(a.address_text)+'</option>').join("");
+  return '<section class="panel flow-panel"><div class="eyebrow">MISHWAR · السلة</div><h1>'+esc(state.cart.storeName)+'</h1>'+noticeHtml()+lines+
+    '<div class="line"><b>الإجمالي التقديري للمنتجات</b><strong>'+money(state.cart.items.reduce((n,x)=>n+x.price_sdg*x.quantity,0))+'</strong></div>'+
+    '<label class="flow-field"><span>عنوان التوصيل</span><select id="flow-address"><option value="">اختر عنواناً محفوظاً</option>'+addresses+'</select></label>'+
+    '<a class="nav-item" href="/customer/addresses">إدارة العناوين</a>'+
+    '<label class="flow-field"><span>إكرامية المندوب (اختياري)</span><input id="flow-tip" type="number" min="0" step="1" value="0" /></label>'+
+    '<p class="sub">سيتم حساب مسافة الطريق ورسوم التوصيل وتقسيمها من الخادم عند تأكيد الطلب.</p>'+
+    button("تأكيد الطلب","checkout",state.busy)+'</section>';
+}
+function addressesPage() {
+  const rows=state.addresses.map(a=>'<div class="line"><div><strong>'+esc(a.label)+'</strong><small>'+esc(a.address_text)+'</small></div><span class="pill">محفوظ</span></div>').join("");
+  return '<section class="panel flow-panel"><h1>عناويني</h1>'+noticeHtml()+(rows||'<div class="empty-state">لا توجد عناوين محفوظة.</div>')+
+    '<div class="section-title"><h2>إضافة عنوان</h2><small>أدخل إحداثيات موقعك بدقة</small></div>'+
+    '<form id="flow-address-form">'+field("اسم العنوان","label","المنزل / العمل")+
+    field("وصف العنوان","address_text","الحي والشارع والعلامة المميزة")+
+    field("خط العرض Latitude","latitude","15.5007","number")+
+    field("خط الطول Longitude","longitude","32.5599","number")+
+    field("المبنى (اختياري)","building","رقم المبنى")+
+    field("ملاحظات (اختياري)","notes","تعليمات للمندوب")+
+    '<button class="btn" type="submit">حفظ العنوان</button></form>'+
+    '<p class="sub">خريطة تحديد الموقع ستضاف بعد اختيار مزود خرائط مجاني مناسب. لا نستخدم إحداثيات تقديرية.</p></section>';
+}
+function ordersPage() {
+  const rows=state.orders.map(o=>'<a class="line nav-item" href="/customer/order/'+esc(o.id)+'"><div><strong>طلب #'+esc(o.order_number)+'</strong><small>'+esc(o.status)+' · '+new Date(o.created_at).toLocaleString("ar")+'</small></div><b>'+money(o.total_sdg)+'</b></a>').join("");
+  return '<section class="panel flow-panel"><h1>طلباتي</h1>'+noticeHtml()+(rows||'<div class="empty-state">لا توجد طلبات حتى الآن.</div>')+'</section>';
+}
+function orderPage() {
+  if (state.orderLoading) return '<section class="panel"><div class="empty-state">جاري تحميل الطلب…</div></section>';
+  const o=state.order;
+  if (!o) return '<section class="panel"><div class="empty-state">تعذر العثور على الطلب.</div></section>';
+  const pay=o.payment_details_snapshot||{};
+  const receipts=(o.receipts||[]).map(r=>'<div class="line"><span>إيصال '+esc(r.transaction_reference)+'</span><span class="pill">'+esc(r.verification_status)+'</span></div>').join("");
+  const last=readJson(localStorage.getItem(lastOrderKey));
+  const handover=last&&last.order_id===o.id&&last.handover_code?'<div class="notice"><strong>رمز التسليم الخاص بك: '+esc(last.handover_code)+'</strong><br>اعرض رمز QR أو الرمز للمندوب عند استلام الطلب.</div>':"";
+  const receiptForm=o.payment_status==="pending"?'<form id="flow-receipt-form" data-order-id="'+esc(o.id)+'"><h3>إثبات التحويل</h3>'+field("رقم مرجع التحويل","transaction_reference","رقم العملية")+
+    field("المبلغ المدفوع بالجنيه","amount_sdg",String(o.total_sdg),"number")+
+    '<label class="flow-field"><span>صورة الإيصال أو PDF</span><input name="file" type="file" accept="image/jpeg,image/png,image/webp,application/pdf" required /></label>'+
+    '<button class="btn" type="submit">إرسال الإيصال للمراجعة</button></form>':"";
+  return '<section class="panel flow-panel"><div class="eyebrow">MISHWAR · متابعة الطلب</div><h1>طلب #'+esc(o.order_number)+'</h1>'+noticeHtml()+
+    '<div class="line"><span>الحالة</span><b>'+esc(o.status)+'</b></div><div class="line"><span>حالة الدفع</span><b>'+esc(o.payment_status)+'</b></div>'+
+    (pay.bank_name?'<div class="notice"><strong>بيانات التحويل للمنشأة</strong><br>البنك: '+esc(pay.bank_name)+'<br>اسم الحساب: '+esc(pay.account_name)+'<br>رقم الحساب: '+esc(pay.account_number)+'<br>'+esc(pay.instructions||"")+'</div>':"")+
+    '<div class="line"><span>إجمالي المنتجات</span><b>'+money(o.items_subtotal_sdg)+'</b></div><div class="line"><span>التوصيل</span><b>'+money(o.delivery_fee_sdg)+'</b></div><div class="line"><span>الإجمالي</span><b>'+money(o.total_sdg)+'</b></div>'+
+    handover+receipts+receiptForm+'</section>';
+}
+function accountPage() {
+  const p=state.profile;
+  if (!p) return '<section class="panel flow-panel"><div class="empty-state">سجّل الدخول لعرض حسابك.</div><a class="btn" href="/login">تسجيل الدخول</a></section>';
+  return '<section class="panel flow-panel"><h1>حسابي</h1>'+noticeHtml()+'<div class="line"><span>الاسم</span><b>'+esc(p.display_name)+'</b></div><div class="line"><span>رقم الهاتف</span><b>'+esc(p.phone_e164||"—")+'</b></div><div class="line"><span>حالة الحساب</span><b>'+esc(p.status)+'</b></div>'+button("تسجيل الخروج","logout")+'</section>';
+}
+function render(path) {
+  if (path==="/login") return loginPage();
+  if (path==="/register") return registerPage();
+  if (path.startsWith("/customer/store/")) return storePage();
+  if (path==="/customer/cart") return cartPage();
+  if (path==="/customer/addresses") return addressesPage();
+  if (path==="/customer/orders") return ordersPage();
+  if (path==="/customer/account") return accountPage();
+  if (path.startsWith("/customer/order/")) return orderPage();
+  return null;
+}
+async function loadProfile() { try { await profile(); } catch { clearSession(); } }
+async function loadStore(slug,rerender) {
+  if (state.storeLoading || state.storeSlug===slug && state.store) return;
+  state.storeLoading=true; state.storeSlug=slug; state.store=null; state.products=[]; rerender();
+  try {
+    const catalog=await api("/catalog/stores");
+    const found=(catalog.stores||[]).find(s=>s.slug===slug);
+    if (!found) throw new Error("STORE_NOT_AVAILABLE");
+    const result=await Promise.all([api("/catalog/stores/"+encodeURIComponent(found.id)),api("/catalog/stores/"+encodeURIComponent(found.id)+"/products")]);
+    state.store=result[0].store; state.products=result[1].products||[];
+  } catch(e) { notice(statusMessage(e)); }
+  state.storeLoading=false; rerender();
+}
+async function loadAddresses(rerender) {
+  if (!state.session || state.addressesLoaded) return;
+  try { state.addresses=(await api("/addresses")).addresses||[]; state.addressesLoaded=true; }
+  catch(e) { notice(statusMessage(e)); }
+  rerender();
+}
+async function loadOrders(rerender) {
+  if (!state.session || state.ordersLoaded) return;
+  try { state.orders=(await api("/orders")).orders||[]; state.ordersLoaded=true; }
+  catch(e) { notice(statusMessage(e)); }
+  rerender();
+}
+async function loadOrder(id,rerender) {
+  if (state.orderLoading || state.orderId===id && state.order) return;
+  state.orderLoading=true; state.orderId=id; state.order=null; rerender();
+  try { state.order=(await api("/orders/"+encodeURIComponent(id))).order; }
+  catch(e) { notice(statusMessage(e)); }
+  state.orderLoading=false; rerender();
+}
+async function guard(path,navigate,rerender) {
+  const rolePath=path.startsWith("/admin")?"admin":path.startsWith("/merchant")?"merchant":path.startsWith("/courier")?"courier":null;
+  const protectedCustomer=["/customer/orders","/customer/addresses","/customer/account"].includes(path)||path.startsWith("/customer/order/");
+  if (!rolePath&&!protectedCustomer) return;
+  if (!state.session) { navigate("/login?next="+encodeURIComponent(path)); return; }
+  if (state.roleCheck===path) return;
+  state.roleCheck=path;
+  try {
+    const p=await profile();
+    const allowed=rolePath==="admin"?(p.role==="owner"||p.role==="staff"):rolePath==="merchant"?p.role==="merchant":rolePath==="courier"?p.role==="courier":p.role==="customer";
+    if (!allowed) { notice("هذه الواجهة غير متاحة لهذا الحساب."); navigate("/customer"); return; }
+    if (p.status!=="active" && path!=="/customer/account") { notice("حسابك بانتظار التحقق والموافقة. لن يتم قبول عمليات تشغيلية قبل التفعيل."); navigate("/customer/account"); return; }
+  } catch { clearSession(); navigate("/login?next="+encodeURIComponent(path)); }
+  finally { state.roleCheck=""; }
+}
+async function afterRender(path,rerender,navigate) {
+  if (path.startsWith("/admin")||path.startsWith("/merchant")||path.startsWith("/courier")||
+      ["/customer/orders","/customer/addresses","/customer/account"].includes(path)||path.startsWith("/customer/order/")) {
+    await guard(path,navigate,rerender);
+  }
+  if (path.startsWith("/customer/store/")) await loadStore(decodeURIComponent(path.split("/").at(-1)),rerender);
+  if (path==="/customer/cart"||path==="/customer/addresses") await loadAddresses(rerender);
+  if (path==="/customer/orders") await loadOrders(rerender);
+  if (path==="/customer/account") await loadProfile();
+  if (path.startsWith("/customer/order/")) await loadOrder(decodeURIComponent(path.split("/").at(-1)),rerender);
+}
+async function submit(event,navigate) {
+  const form=event.target;
+  if (!(form instanceof HTMLFormElement)) return false;
+  if (form.id==="flow-login-form") {
+    event.preventDefault(); state.busy=true; notice("");
+    try {
+      const fd=new FormData(form); const identifier=String(fd.get("identifier")||"").trim(); const password=String(fd.get("password")||"");
+      const credential=identifier.includes("@")?{email:identifier,password}:{phone:identifier,password};
+      saveSession(await authRequest("token?grant_type=password",credential));
+      const next=form.dataset.next||"/customer";
+      await profile(); navigate(next);
+    } catch(e) { notice(statusMessage(e)); state.busy=false; navigate("/login?next="+encodeURIComponent(form.dataset.next||"/customer")); }
+    return true;
+  }
+  if (form.id==="flow-register-form") {
+    event.preventDefault(); state.busy=true; notice("");
+    try {
+      const fd=new FormData(form);
+      const result=await authRequest("signup",{phone:String(fd.get("phone")||"").trim(),password:String(fd.get("password")||""),data:{display_name:String(fd.get("display_name")||"").trim()}});
+      if (result.access_token) { saveSession(result); await profile(); notice("تم إنشاء الحساب. حالة الحساب بانتظار التحقق قبل تفعيل الطلبات."); }
+      else notice("تم إرسال طلب التسجيل. أكمل التحقق من قناة الرسائل المفعّلة ثم سجّل الدخول.");
+    } catch(e) { notice(statusMessage(e)); }
+    state.busy=false; navigate("/register"); return true;
+  }
+  if (form.id==="flow-address-form") {
+    event.preventDefault(); state.busy=true;
+    try {
+      const fd=new FormData(form);
+      const result=await api("/addresses",{method:"POST",body:{
+        label:String(fd.get("label")||"").trim(),address_text:String(fd.get("address_text")||"").trim(),
+        latitude:Number(fd.get("latitude")),longitude:Number(fd.get("longitude")),
+        building:String(fd.get("building")||""),notes:String(fd.get("notes")||"")
+      }});
+      state.addresses.unshift(result.address); state.addressesLoaded=true; notice("تم حفظ العنوان.");
+    } catch(e) { notice(statusMessage(e)); }
+    state.busy=false; navigate("/customer/addresses"); return true;
+  }
+  if (form.id==="flow-receipt-form") {
+    event.preventDefault(); state.busy=true;
+    try {
+      const fd=new FormData(form);
+      const result=await api("/orders/"+encodeURIComponent(form.dataset.orderId)+"/receipt",{method:"POST",body:fd});
+      notice("تم استلام الإيصال وإحالته للمراجعة. لا يعتبر الدفع مؤكداً حتى تعتمد المنشأة الإيصال.");
+      state.order=null; state.orderId="";
+      await loadOrder(form.dataset.orderId,()=>{});
+    } catch(e) { notice(statusMessage(e)); }
+    state.busy=false; navigate("/customer/order/"+encodeURIComponent(form.dataset.orderId)); return true;
+  }
+  return false;
+}
+async function click(event,navigate,rerender) {
+  const target=event.target.closest("[data-flow-action]");
+  if (!target) return false;
+  const action=target.dataset.flowAction;
+  if (action==="add-product") {
+    const product=state.products.find(p=>p.id===target.dataset.productId);
+    if (!product||!state.store) return true;
+    if (state.cart.storeId && state.cart.storeId!==state.store.id) { notice("يمكن أن تحتوي السلة على منتجات منشأة واحدة فقط. أفرغ السلة قبل اختيار منشأة أخرى."); rerender(); return true; }
+    state.cart.storeId=state.store.id; state.cart.storeName=state.store.name;
+    const existing=state.cart.items.find(x=>x.id===product.id);
+    if (existing) existing.quantity++; else state.cart.items.push({...product,quantity:1});
+    notice("تمت إضافة المنتج إلى السلة."); rerender(); return true;
+  }
+  if (action==="qty-plus"||action==="qty-minus") {
+    const item=state.cart.items.find(x=>x.id===target.dataset.productId);
+    if (item) { item.quantity += action==="qty-plus"?1:-1; if(item.quantity<=0)state.cart.items=state.cart.items.filter(x=>x.id!==item.id); }
+    if (!state.cart.items.length) state.cart={storeId:null,storeName:"",items:[]};
+    rerender(); return true;
+  }
+  if (action==="open-cart") { navigate("/customer/cart"); return true; }
+  if (action==="checkout") {
+    if (!state.session) { navigate("/login?next=%2Fcustomer%2Fcart"); return true; }
+    state.busy=true; notice("");
+    try {
+      const p=await profile();
+      if (p.status!=="active") throw new Error("ACCOUNT_NOT_ACTIVE");
+      const addressId=document.querySelector("#flow-address")?.value;
+      if (!addressId) throw new Error("ADDRESS_NOT_FOUND");
+      const tip=Number(document.querySelector("#flow-tip")?.value||0);
+      const key=crypto.randomUUID();
+      const result=await api("/orders",{method:"POST",body:{
+        store_id:state.cart.storeId,address_id:addressId,
+        items:state.cart.items.map(x=>({product_id:x.id,quantity:x.quantity})),
+        tip_sdg:tip,idempotency_key:key
+      }});
+      const order=result.order;
+      localStorage.setItem(lastOrderKey,JSON.stringify(order));
+      state.cart={storeId:null,storeName:"",items:[]};
+      state.ordersLoaded=false; navigate("/customer/order/"+encodeURIComponent(order.order_id));
+    } catch(e) { notice(statusMessage(e)); state.busy=false; rerender(); }
+    return true;
+  }
+  if (action==="logout") {
+    try { if(state.session) await fetch(base()+"/auth/v1/logout",{method:"POST",headers:headers()}); } catch {}
+    clearSession(); state.addresses=[];state.addressesLoaded=false;state.orders=[];state.ordersLoaded=false;
+    notice("تم تسجيل الخروج."); navigate("/customer"); return true;
+  }
+  if (action==="reload-store") { state.store=null;state.storeSlug="";state.storeLoading=false;afterRender(location.pathname,rerender,navigate); return true; }
+  return false;
+}
+export const MishwarFlow={render,afterRender,handleSubmit:submit,handleClick:click};
