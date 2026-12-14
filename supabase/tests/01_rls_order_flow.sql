@@ -178,6 +178,7 @@ do $$ begin
   end;
 end $$;
 set request.jwt.claims = '{"sub":"44444444-4444-4444-8444-444444444444","app_metadata":{"role":"owner"},"aal":"aal2"}';
+select public.approve_courier_device((select id from public.courier_device_requests where courier_user_id='33333333-3333-4333-8333-333333333333' and status='pending'));
 do $$ declare v_offer public.offers; begin
   v_offer := public.dispatch_next_courier('66666666-6666-4666-8666-666666666666');
   if v_offer.status<>'offered' then raise exception 'DISPATCH_OFFER_NOT_CREATED'; end if;
@@ -185,6 +186,8 @@ end $$;
 
 set request.jwt.claim.sub = '33333333-3333-4333-8333-333333333333';
 set request.jwt.claims = '{"sub":"33333333-3333-4333-8333-333333333333","app_metadata":{"role":"courier"}}';
+select public.bind_courier_device(repeat('a',64));
+select public.bind_courier_device(repeat('b',64));
 do $$ declare v_offer uuid; v_result jsonb; begin
   select id into v_offer from public.offers where order_id='66666666-6666-4666-8666-666666666666' and courier_user_id=auth.uid();
   v_result := public.respond_to_offer(v_offer,'accepted');
