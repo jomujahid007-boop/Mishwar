@@ -201,6 +201,7 @@ create table public.orders (
   courier_user_id uuid references public.courier_profiles(user_id),
   city_id uuid not null references public.cities(id),
   address_id uuid references public.addresses(id),
+  delivery_address_snapshot jsonb not null default '{}'::jsonb,
   order_type text not null default 'store' check (order_type in ('store','errand','family')),
   status public.order_status not null default 'PLACED',
   payment_status public.payment_status not null default 'pending',
@@ -928,12 +929,13 @@ begin
   v_code := lpad(v_code_int::text,4,'0');
 
   insert into public.orders(
-    customer_user_id,store_id,city_id,address_id,order_type,status,payment_status,payment_details_snapshot,
+    customer_user_id,store_id,city_id,address_id,delivery_address_snapshot,order_type,status,payment_status,payment_details_snapshot,
     items_subtotal_sdg,delivery_fee_sdg,tip_sdg,total_sdg,courier_percent,
     courier_share_sdg,platform_share_sdg,distance_km,handover_code_hash,idempotency_key
   ) values (
-    v_actor,v_store.id,v_store.city_id,v_address.id,'store','PLACED','pending',
-    jsonb_build_object('bank_name',v_payment.bank_name,'account_name',v_payment.account_name,'account_number',v_payment.account_number,'instructions',v_payment.transfer_instructions),
+    v_actor,v_store.id,v_store.city_id,v_address.id,
+    jsonb_build_object('label',v_address.label,'address_text',v_address.address_text,'building',v_address.building,'floor',v_address.floor,'notes',v_address.notes,'latitude',v_address.latitude,'longitude',v_address.longitude),
+    'store','PLACED','pending',jsonb_build_object('bank_name',v_payment.bank_name,'account_name',v_payment.account_name,'account_number',v_payment.account_number,'instructions',v_payment.transfer_instructions),
     v_subtotal,v_fee,p_tip_sdg,v_total,v_courier_percent,
     v_courier_share,v_platform_share,v_distance_km,encode(digest(v_code,'sha256'),'hex'),p_idempotency_key
   ) returning * into v_order;
@@ -1306,6 +1308,7 @@ create policy orders_customer_insert on public.orders for insert to authenticate
 create policy orders_owner_read on public.orders for select to authenticated using(public.current_app_role()='owner');
 create policy orders_store_read on public.orders for select to authenticated using(exists(select 1 from public.stores s where s.id=store_id and s.owner_user_id=auth.uid()));
 create policy orders_courier_read on public.orders for select to authenticated using(courier_user_id=auth.uid());
+create policy orders_offer_read on public.orders for select to authenticated using(exists(select 1 from public.offers f where f.order_id=id and f.courier_user_id=auth.uid() and f.status='offered'));
 create policy order_items_read on public.order_items for select to authenticated using(exists(select 1 from public.orders o where o.id=order_id));
 create policy order_items_customer_insert on public.order_items for insert to authenticated with check(exists(select 1 from public.orders o where o.id=order_id and o.customer_user_id=auth.uid() and o.status='PLACED'));
 create policy order_events_read on public.order_events for select to authenticated using(exists(select 1 from public.orders o where o.id=order_id));
