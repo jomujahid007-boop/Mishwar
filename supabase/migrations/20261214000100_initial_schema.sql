@@ -213,7 +213,7 @@ create table public.orders (
   tip_sdg bigint not null default 0 check(tip_sdg >= 0),
   abroad_fee_sdg bigint not null default 0 check(abroad_fee_sdg >= 0),
   total_sdg bigint not null default 0 check(total_sdg >= 0),
-  courier_percent integer not null default 40 check(courier_percent between 0 and 100),
+  courier_percent integer not null default 35 check(courier_percent between 0 and 100),
   courier_share_sdg bigint not null default 0 check(courier_share_sdg >= 0),
   platform_share_sdg bigint not null default 0 check(platform_share_sdg >= 0),
   expected_delivery_at timestamptz,
