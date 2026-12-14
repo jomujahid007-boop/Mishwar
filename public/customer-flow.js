@@ -279,7 +279,7 @@ async function loadMfa() {
 function mfaPage() {
   const verified=state.mfaFactors.filter(f=>f.status==="verified"&&f.factor_type==="totp");
   const enroll=state.mfaEnroll;
-  const qr=enroll?.totp?.qr_code?'<img class="mfa-qr" alt="رمز QR لتطبيق المصادقة" src="data:image/svg+xml,'+encodeURIComponent(enroll.totp.qr_code)+'"/>':"";
+  const qr=enroll?.totp?.qr_code?'<img class="mfa-qr" alt="رمز QR لتطبيق المصادقة" src="'+esc(enroll.totp.qr_code)+'"/>':"";
   const challenge=state.mfaChallengeId?'<form id="flow-mfa-verify-form"><label class="flow-field"><span>رمز تطبيق المصادقة (6 أرقام)</span><input name="code" inputmode="numeric" pattern="[0-9]{6,10}" minlength="6" maxlength="10" required /></label><button class="btn" type="submit">تحقق من الرمز</button></form>':"";
   const setup=enroll?'<div class="notice">امسح الرمز بتطبيق Authenticator، أو أدخل المفتاح يدوياً:<br><strong>'+esc(enroll.totp.secret)+'</strong></div>'+qr+challenge:
     (verified.length?'<p class="sub">تم تسجيل تطبيق مصادقة. تحقق من رمز التطبيق لإكمال دخول المالك.</p>'+button("إرسال تحدي المصادقة","mfa-challenge")+
