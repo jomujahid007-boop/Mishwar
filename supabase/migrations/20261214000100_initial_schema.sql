@@ -870,7 +870,7 @@ create or replace function public.create_store_order(
 ) returns jsonb
 language sql security invoker
 set search_path = public, private, pg_temp
-as $ select private.create_store_order(p_store_id,p_address_id,p_items,p_tip_sdg,p_idempotency_key); $;
+as $$ select private.create_store_order(p_store_id,p_address_id,p_items,p_tip_sdg,p_idempotency_key); $$;
 revoke all on function public.create_store_order(uuid,uuid,jsonb,bigint,text) from public,anon;
 grant execute on function public.create_store_order(uuid,uuid,jsonb,bigint,text) to authenticated;
 
@@ -879,7 +879,7 @@ create or replace function public.transition_order(
 ) returns public.orders
 language sql security invoker
 set search_path = public, private, pg_temp
-as $ select private.transition_order(p_order_id,p_expected_status,p_next_status,p_reason); $;
+as $$ select private.transition_order(p_order_id,p_expected_status,p_next_status,p_reason); $$;
 revoke all on function public.transition_order(uuid,public.order_status,public.order_status,text) from public,anon;
 grant execute on function public.transition_order(uuid,public.order_status,public.order_status,text) to authenticated;
 
@@ -887,7 +887,7 @@ create or replace function public.verify_order_handover(p_order_id uuid,p_code t
 returns boolean
 language sql security invoker
 set search_path = public, private, pg_temp
-as $ select private.verify_order_handover(p_order_id,p_code); $;
+as $$ select private.verify_order_handover(p_order_id,p_code); $$;
 revoke all on function public.verify_order_handover(uuid,text) from public,anon;
 grant execute on function public.verify_order_handover(uuid,text) to authenticated;
 
