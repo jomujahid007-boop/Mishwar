@@ -677,6 +677,163 @@ $$;
 revoke all on function private.verify_order_handover(uuid,text) from public, anon;
 grant execute on function private.verify_order_handover(uuid,text) to authenticated;
 
+-- Server-side store checkout. Prices and delivery shares are recalculated from trusted database rows.
+create or replace function private.create_store_order(
+  p_store_id uuid,
+  p_address_id uuid,
+  p_items jsonb,
+  p_tip_sdg bigint,
+  p_idempotency_key text
+) returns jsonb
+language plpgsql
+security definer
+set search_path = pg_catalog, public, auth, private, pg_temp
+as $
+declare
+  v_actor uuid := auth.uid();
+  v_store public.stores;
+  v_address public.addresses;
+  v_city public.cities;
+  v_item record;
+  v_price bigint;
+  v_name text;
+  v_subtotal bigint := 0;
+  v_minimum bigint := 0;
+  v_straight_km double precision;
+  v_distance_km numeric(6,1);
+  v_fee bigint;
+  v_courier_percent integer;
+  v_courier_share bigint;
+  v_platform_share bigint;
+  v_total bigint;
+  v_code_bytes bytea;
+  v_code_int integer;
+  v_code text;
+  v_order public.orders;
+  v_existing public.orders;
+begin
+  if v_actor is null then raise exception 'AUTH_REQUIRED'; end if;
+  if p_tip_sdg is null or p_tip_sdg < 0 or p_tip_sdg > 100000000 then raise exception 'INVALID_TIP'; end if;
+  if p_idempotency_key is null or length(trim(p_idempotency_key)) < 8 or length(p_idempotency_key) > 120 then
+    raise exception 'INVALID_IDEMPOTENCY_KEY';
+  end if;
+  if jsonb_typeof(p_items) <> 'array' or jsonb_array_length(p_items) < 1 or jsonb_array_length(p_items) > 30 then
+    raise exception 'INVALID_ORDER_ITEMS';
+  end if;
+
+  select * into v_existing from public.orders
+    where customer_user_id=v_actor and idempotency_key=p_idempotency_key for update;
+  if found then
+    v_code := null;
+    if v_existing.status not in ('DELIVERED','REJECTED','CANCELLED','EXPIRED')
+       and v_existing.handover_verified_at is null then
+      v_code_bytes := gen_random_bytes(4);
+      v_code_int := 1000 + mod(
+        get_byte(v_code_bytes,0)::bigint*16777216 +
+        get_byte(v_code_bytes,1)::bigint*65536 +
+        get_byte(v_code_bytes,2)::bigint*256 +
+        get_byte(v_code_bytes,3)::bigint, 9000
+      )::integer;
+      v_code := lpad(v_code_int::text,4,'0');
+      update public.orders set handover_code_hash=encode(digest(v_code,'sha256'),'hex'),handover_attempts=0
+       where id=v_existing.id;
+    end if;
+    return jsonb_build_object(
+      'order_id',v_existing.id,'order_number',v_existing.order_number,'replayed',true,
+      'handover_code',v_code,'items_subtotal_sdg',v_existing.items_subtotal_sdg,
+      'delivery_fee_sdg',v_existing.delivery_fee_sdg,'tip_sdg',v_existing.tip_sdg,
+      'total_sdg',v_existing.total_sdg,'courier_percent',v_existing.courier_percent,
+      'courier_share_sdg',v_existing.courier_share_sdg,'platform_share_sdg',v_existing.platform_share_sdg
+    );
+  end if;
+
+  select * into v_store from public.stores
+    where id=p_store_id and status='approved' and is_open=true and is_demo=false for share;
+  if not found then raise exception 'STORE_NOT_AVAILABLE'; end if;
+  select * into v_address from public.addresses where id=p_address_id and user_id=v_actor;
+  if not found then raise exception 'ADDRESS_NOT_FOUND'; end if;
+  select * into v_city from public.cities where id=v_store.city_id and is_active=true;
+  if not found then raise exception 'CITY_NOT_AVAILABLE'; end if;
+  if v_store.latitude is null or v_store.longitude is null then raise exception 'STORE_LOCATION_UNAVAILABLE'; end if;
+
+  for v_item in
+    select * from jsonb_to_recordset(p_items) as x(product_id uuid, quantity integer)
+  loop
+    if v_item.product_id is null or v_item.quantity is null or v_item.quantity < 1 or v_item.quantity > 100 then
+      raise exception 'INVALID_ORDER_ITEM';
+    end if;
+    select p.price_sdg,p.name_ar into v_price,v_name
+      from public.products p
+      where p.id=v_item.product_id and p.store_id=p_store_id and p.is_available=true and p.is_demo=false;
+    if not found then raise exception 'PRODUCT_NOT_AVAILABLE'; end if;
+    v_subtotal := v_subtotal + v_price * v_item.quantity;
+  end loop;
+
+  v_minimum := greatest(v_store.minimum_order_sdg,v_city.minimum_order_sdg);
+  if v_subtotal < v_minimum then raise exception 'MINIMUM_ORDER_NOT_MET'; end if;
+
+  v_straight_km := 6371.0 * acos(least(1.0,greatest(-1.0,
+    sin(radians(v_store.latitude))*sin(radians(v_address.latitude)) +
+    cos(radians(v_store.latitude))*cos(radians(v_address.latitude)) *
+    cos(radians(v_store.longitude-v_address.longitude))
+  )));
+  v_distance_km := round((v_straight_km * 1.3)::numeric,1);
+  if v_distance_km > 25 then raise exception 'MAX_DELIVERY_DISTANCE_EXCEEDED'; end if;
+
+  if v_distance_km <= 3 then v_fee:=10000; v_courier_percent:=40;
+  elsif v_distance_km <= 5 then v_fee:=15000; v_courier_percent:=40;
+  elsif v_distance_km <= 8 then v_fee:=22000; v_courier_percent:=50;
+  elsif v_distance_km <= 12 then v_fee:=27000; v_courier_percent:=50;
+  elsif v_distance_km <= 15 then v_fee:=32000; v_courier_percent:=60;
+  else v_fee:=32000 + ceil(v_distance_km-15)::bigint*3000; v_courier_percent:=60;
+  end if;
+  v_courier_share := (v_fee * v_courier_percent) / 100;
+  v_platform_share := v_fee - v_courier_share;
+  v_total := v_subtotal + v_fee + p_tip_sdg;
+
+  v_code_bytes := gen_random_bytes(4);
+  v_code_int := 1000 + mod(
+    get_byte(v_code_bytes,0)::bigint*16777216 +
+    get_byte(v_code_bytes,1)::bigint*65536 +
+    get_byte(v_code_bytes,2)::bigint*256 +
+    get_byte(v_code_bytes,3)::bigint, 9000
+  )::integer;
+  v_code := lpad(v_code_int::text,4,'0');
+
+  insert into public.orders(
+    customer_user_id,store_id,city_id,address_id,order_type,status,payment_status,
+    items_subtotal_sdg,delivery_fee_sdg,tip_sdg,total_sdg,courier_percent,
+    courier_share_sdg,platform_share_sdg,distance_km,handover_code_hash,idempotency_key
+  ) values (
+    v_actor,v_store.id,v_store.city_id,v_address.id,'store','PLACED','pending',
+    v_subtotal,v_fee,p_tip_sdg,v_total,v_courier_percent,
+    v_courier_share,v_platform_share,v_distance_km,encode(digest(v_code,'sha256'),'hex'),p_idempotency_key
+  ) returning * into v_order;
+
+  for v_item in
+    select * from jsonb_to_recordset(p_items) as x(product_id uuid, quantity integer)
+  loop
+    select p.price_sdg,p.name_ar into v_price,v_name
+      from public.products p
+      where p.id=v_item.product_id and p.store_id=p_store_id and p.is_available=true and p.is_demo=false;
+    insert into public.order_items(order_id,product_id,product_name_snapshot,quantity,unit_price_sdg,line_total_sdg)
+    values(v_order.id,v_item.product_id,v_name,v_item.quantity,v_price,v_price*v_item.quantity);
+  end loop;
+
+  insert into public.order_events(order_id,from_status,to_status,actor_user_id,reason)
+  values(v_order.id,null,'PLACED',v_actor,'Customer checkout');
+  return jsonb_build_object(
+    'order_id',v_order.id,'order_number',v_order.order_number,'replayed',false,
+    'handover_code',v_code,'distance_km',v_distance_km,'items_subtotal_sdg',v_subtotal,
+    'delivery_fee_sdg',v_fee,'tip_sdg',p_tip_sdg,'total_sdg',v_total,
+    'courier_percent',v_courier_percent,'courier_share_sdg',v_courier_share,
+    'platform_share_sdg',v_platform_share,'payment_status','pending'
+  );
+end;
+$;
+revoke all on function private.create_store_order(uuid,uuid,jsonb,bigint,text) from public,anon;
+grant execute on function private.create_store_order(uuid,uuid,jsonb,bigint,text) to authenticated;
+
 -- RLS on every public table. New Supabase projects may not expose tables by default;
 -- explicit grants below are intentional and paired with policies.
 do $$
@@ -784,3 +941,6 @@ end $$;
 grant select,insert,update,delete on all tables in schema public to authenticated;
 grant usage,select on all sequences in schema public to authenticated;
 grant select on public.cities,public.stores,public.categories,public.products to anon;
+
+-- All order writes must pass through private, validated transactional functions.
+revoke insert,update,delete on public.orders,public.order_items,public.order_events from authenticated;
