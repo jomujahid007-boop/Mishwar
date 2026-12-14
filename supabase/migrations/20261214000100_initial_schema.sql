@@ -1604,6 +1604,11 @@ create policy order_items_read on public.order_items for select to authenticated
 create policy order_items_customer_insert on public.order_items for insert to authenticated with check(exists(select 1 from public.orders o where o.id=order_id and o.customer_user_id=auth.uid() and o.status='PLACED'));
 create policy order_events_read on public.order_events for select to authenticated using(exists(select 1 from public.orders o where o.id=order_id));
 create policy courier_profile_self_read on public.courier_profiles for select to authenticated using(user_id=auth.uid() or public.current_app_role()='owner');
+create policy courier_profile_staff_read on public.courier_profiles for select to authenticated using(
+  public.current_app_role()='staff' and exists(select 1 from public.staff_permissions p where p.staff_user_id=auth.uid() and p.area='couriers' and (p.can_view or p.can_manage))
+  and (not exists(select 1 from public.staff_cities sc where sc.staff_user_id=auth.uid())
+    or exists(select 1 from public.staff_cities sc where sc.staff_user_id=auth.uid() and sc.city_id=city_id))
+);
 create policy courier_profile_self_insert on public.courier_profiles for insert to authenticated with check(user_id=auth.uid() and approval_status='pending');
 create policy courier_profile_self_update on public.courier_profiles for update to authenticated using(user_id=auth.uid() and approval_status='pending') with check(user_id=auth.uid() and approval_status='pending');
 create policy courier_locations_self_insert on public.courier_locations for insert to authenticated with check(courier_user_id=auth.uid() and exists(select 1 from public.courier_profiles cp where cp.user_id=auth.uid() and cp.approval_status='approved'));
