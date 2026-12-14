@@ -76,7 +76,7 @@ for select to authenticated using (
   )
   and (
     not exists (select 1 from public.staff_cities sc where sc.staff_user_id = auth.uid())
-    or exists (select 1 from public.staff_cities sc where sc.staff_user_id = auth.uid() and sc.city_id = city_id)
+    or exists (select 1 from public.staff_cities sc where sc.staff_user_id = auth.uid() and sc.city_id = courier_profiles.city_id)
   )
 );
 drop policy if exists profiles_staff_courier_read on public.profiles;
