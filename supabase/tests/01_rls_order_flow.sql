@@ -127,14 +127,13 @@ begin
   if (select status from public.profiles where id=auth.uid())<>'blocked' then
     raise exception 'THREE_FRAUD_STRIKES_MUST_BLOCK_ACCOUNT';
   end if;
-  perform set_config('mishwar.qa.receipt_id',v_receipt_id::text,true);
 end $;
 
 set request.jwt.claim.sub = '22222222-2222-4222-8222-222222222222';
 set request.jwt.claims = '{"sub":"22222222-2222-4222-8222-222222222222","app_metadata":{"role":"merchant"}}';
 do $ declare v_order_id uuid; v_receipt_id uuid; v_payment public.payment_status; begin
   select id into v_order_id from public.orders where idempotency_key='qa-create-order-0001';
-  select current_setting('mishwar.qa.receipt_id')::uuid into v_receipt_id;
+  select id into v_receipt_id from public.receipts where transaction_reference='QA-TRANSFER-001';
   perform public.verify_order_payment(v_order_id,v_receipt_id,'verified','Bank transfer checked');
   select payment_status into v_payment from public.orders where id=v_order_id;
   if v_payment<>'verified' then raise exception 'MERCHANT_PAYMENT_VERIFICATION_FAILED'; end if;
