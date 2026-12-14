@@ -10,9 +10,16 @@ update public.profiles set role='merchant',status='active' where id='22222222-22
 update public.profiles set role='courier',status='active' where id='33333333-3333-4333-8333-333333333333';
 update public.profiles set role='owner',status='active' where id='44444444-4444-4444-8444-444444444444';
 
-insert into public.stores(id,owner_user_id,city_id,vertical,name,slug,status,is_open,is_demo)
-select '55555555-5555-4555-8555-555555555555','22222222-2222-4222-8222-222222222222',id,'restaurant','مطعم اختبار حقيقي','qa-real-store','approved',true,false
+insert into public.stores(id,owner_user_id,city_id,vertical,name,slug,status,is_open,is_demo,latitude,longitude)
+select '55555555-5555-4555-8555-555555555555','22222222-2222-4222-8222-222222222222',id,'restaurant','مطعم اختبار حقيقي','qa-real-store','approved',true,false,15.5007,32.5599
 from public.cities where slug='khartoum'
+on conflict(id) do nothing;
+
+insert into public.products(id,store_id,name_ar,name_en,price_sdg,is_demo)
+values('88888888-8888-4888-8888-888888888888','55555555-5555-4555-8555-555555555555','وجبة اختبار','QA meal',10000,false)
+on conflict(id) do nothing;
+insert into public.addresses(id,user_id,label,address_text,latitude,longitude)
+values('99999999-9999-4999-8999-999999999999','11111111-1111-4111-8111-111111111111','المنزل','عنوان اختبار - الخرطوم',15.5008,32.5600)
 on conflict(id) do nothing;
 
 insert into public.courier_profiles(user_id,vehicle_type,vehicle_plate,approval_status)
@@ -52,14 +59,34 @@ reset role;
 set role authenticated;
 set request.jwt.claim.sub = '11111111-1111-4111-8111-111111111111';
 set request.jwt.claims = '{"sub":"11111111-1111-4111-8111-111111111111","app_metadata":{"role":"customer"}}';
-do $$ declare n integer; changed integer; begin
+do $ declare n integer; changed integer; first_result jsonb; second_result jsonb; begin
+  first_result := public.create_store_order(
+    '55555555-5555-4555-8555-555555555555',
+    '99999999-9999-4999-8999-999999999999',
+    '[{"product_id":"88888888-8888-4888-8888-888888888888","quantity":2}]'::jsonb,
+    500,
+    'qa-create-order-0001'
+  );
+  if (first_result->>'total_sdg')::bigint <> 30500 then raise exception 'CHECKOUT_TOTAL_WRONG'; end if;
+  if first_result->>'replayed' <> 'false' then raise exception 'FIRST_CHECKOUT_MUST_NOT_BE_REPLAY'; end if;
+  second_result := public.create_store_order(
+    '55555555-5555-4555-8555-555555555555',
+    '99999999-9999-4999-8999-999999999999',
+    '[{"product_id":"88888888-8888-4888-8888-888888888888","quantity":2}]'::jsonb,
+    500,
+    'qa-create-order-0001'
+  );
+  if first_result->>'order_id' <> second_result->>'order_id' then raise exception 'IDEMPOTENCY_CREATED_DUPLICATE_ORDER'; end if;
+  if second_result->>'replayed' <> 'true' then raise exception 'SECOND_CHECKOUT_MUST_BE_REPLAY'; end if;
   select count(*) into n from public.orders;
-  if n <> 2 then raise exception 'RLS_CUSTOMER_ORDERS_EXPECTED_2_GOT_%',n; end if;
+  if n <> 3 then raise exception 'IDEMPOTENCY_ORDER_COUNT_WRONG_%',n; end if;
+  select count(*) into n from public.orders;
+  if n <> 3 then raise exception 'RLS_CUSTOMER_ORDERS_EXPECTED_3_GOT_%',n; end if;
   update public.orders set status='DELIVERED' where id='66666666-6666-4666-8666-666666666666';
   get diagnostics changed = row_count;
   if changed <> 0 then raise exception 'DIRECT_ORDER_STATUS_UPDATE_MUST_BE_BLOCKED'; end if;
   begin
-    perform private.transition_order('66666666-6666-4666-8666-666666666666','PLACED','ACCEPTED',null);
+    perform public.transition_order('66666666-6666-4666-8666-666666666666','PLACED','ACCEPTED',null);
     raise exception 'EXPECTED_CUSTOMER_TRANSITION_DENIAL';
   exception when others then
     if sqlerrm <> 'ORDER_TRANSITION_FORBIDDEN' then raise; end if;
@@ -68,7 +95,7 @@ end $$;
 
 set request.jwt.claim.sub = '22222222-2222-4222-8222-222222222222';
 set request.jwt.claims = '{"sub":"22222222-2222-4222-8222-222222222222","app_metadata":{"role":"merchant"}}';
-select private.transition_order('66666666-6666-4666-8666-666666666666','PLACED','ACCEPTED','receipt verified');
+select public.transition_order('66666666-6666-4666-8666-666666666666','PLACED','ACCEPTED','receipt verified');
 select private.transition_order('66666666-6666-4666-8666-666666666666','ACCEPTED','PREPARING',null);
 select private.transition_order('66666666-6666-4666-8666-666666666666','PREPARING','READY',null);
 do $$ begin
@@ -89,7 +116,7 @@ set request.jwt.claims = '{"sub":"33333333-3333-4333-8333-333333333333","app_met
 select private.transition_order('66666666-6666-4666-8666-666666666666','ASSIGNED','PICKED_UP',null);
 select private.transition_order('66666666-6666-4666-8666-666666666666','PICKED_UP','ON_THE_WAY',null);
 do $$ declare ok boolean; begin
-  ok := private.verify_order_handover('66666666-6666-4666-8666-666666666666','0000');
+  ok := public.verify_order_handover('66666666-6666-4666-8666-666666666666','0000');
   if ok then raise exception 'WRONG_HANDOVER_CODE_ACCEPTED'; end if;
   select private.verify_order_handover('66666666-6666-4666-8666-666666666666','4321') into ok;
   if not ok then raise exception 'VALID_HANDOVER_CODE_REJECTED'; end if;
@@ -97,7 +124,13 @@ end $$;
 select private.transition_order('66666666-6666-4666-8666-666666666666','ON_THE_WAY','DELIVERED',null);
 
 reset role;
-do $$ declare n integer; status_value public.order_status; attempts integer; begin
+
+-- Balanced journal commits; an unbalanced journal is rejected by deferred constraints.
+insert into public.ledger_journals(event_type,reference_id,description,created_by)
+values('qa_test','balanced-1','Balanced test journal','44444444-4444-4444-8444-444444444444')
+returning id;
+
+do $ declare n integer; status_value public.order_status; attempts integer; begin
   select status into status_value from public.orders where id='66666666-6666-4666-8666-666666666666';
   if status_value <> 'DELIVERED' then raise exception 'ORDER_FLOW_DID_NOT_COMPLETE'; end if;
   select count(*) into n from public.order_events where order_id='66666666-6666-4666-8666-666666666666';
