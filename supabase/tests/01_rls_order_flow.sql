@@ -6,6 +6,7 @@ insert into auth.users(id,email,phone,raw_user_meta_data) values
  ('44444444-4444-4444-8444-444444444444','owner@mishwar.test','+249900000004','{"display_name":"مالك اختبار"}')
 on conflict(id) do nothing;
 
+update public.profiles set status='active' where id='11111111-1111-4111-8111-111111111111';
 update public.profiles set role='merchant',status='active' where id='22222222-2222-4222-8222-222222222222';
 update public.profiles set role='courier',status='active' where id='33333333-3333-4333-8333-333333333333';
 update public.profiles set role='owner',status='active' where id='44444444-4444-4444-8444-444444444444';
@@ -26,8 +27,8 @@ insert into public.store_payment_profiles(store_id,bank_name,account_name,accoun
 values('55555555-5555-4555-8555-555555555555','بنك الاختبار','مطعم الاختبار','1234567890','حوّل المبلغ إلى حساب المنشأة',true,now())
 on conflict(store_id) do nothing;
 
-insert into public.courier_profiles(user_id,vehicle_type,vehicle_plate,approval_status)
-values('33333333-3333-4333-8333-333333333333','motorbike','QA-123','approved')
+insert into public.courier_profiles(user_id,vehicle_type,vehicle_plate,approval_status,is_online)
+values('33333333-3333-4333-8333-333333333333','motorbike','QA-123','approved',true)
 on conflict(user_id) do nothing;
 
 insert into public.orders(
