@@ -182,7 +182,7 @@ function merchantPage() {
     else if(o.status==="PREPARING")transition=button("جاهز للاستلام","order-ready").replace('data-flow-action="order-ready"','data-flow-action="order-ready" data-order-id="'+esc(o.id)+'"');
     return '<article class="panel"><div class="line"><strong>طلب #'+esc(o.order_number)+'</strong><span class="pill">'+esc(o.status)+'</span></div><div class="line"><span>الدفع</span><b>'+esc(o.payment_status)+'</b></div><div class="line"><span>الإجمالي</span><b>'+money(o.total_sdg)+'</b></div>'+items+receipts+transition+'</article>';
   }).join("");
-  return '<section class="panel flow-panel"><div class="eyebrow">MISHWAR · المنشآت</div><h1>إدارة الطلبات</h1>'+noticeHtml()+
+  return '<section class="panel flow-panel"><div class="eyebrow">MISHWAR · المنشآت</div><h1>إدارة الطلبات</h1>'+noticeHtml()+button("تحديث الطلبات","refresh-merchant")+
     (store?'<div class="line"><strong>'+esc(store.name)+'</strong><span class="pill">'+esc(store.status)+'</span></div>':'<div class="empty-state">لا توجد منشأة مرتبطة بهذا الحساب بعد.</div>')+
     '<div class="section-title"><h2>الطلبات الواردة</h2><small>'+state.merchantOrders.length+' طلب</small></div>'+
     (orders||'<div class="empty-state">لا توجد طلبات حالياً.</div>')+'</section>';
@@ -227,7 +227,7 @@ function courierPage() {
       '<small>ينتهي العرض: '+new Date(o.expires_at).toLocaleTimeString("ar")+'</small>'+
       '<div class="flow-actions"><button class="btn" type="button" data-flow-action="offer-accept" data-offer-id="'+esc(o.id)+'">قبول التوصيل</button> <button class="btn" type="button" data-flow-action="offer-decline" data-offer-id="'+esc(o.id)+'">رفض</button></div></article>';
   }).join("");
-  return '<section class="panel flow-panel"><div class="eyebrow">MISHWAR · المندوب</div><h1>لوحة المندوب</h1>'+noticeHtml()+
+  return '<section class="panel flow-panel"><div class="eyebrow">MISHWAR · المندوب</div><h1>لوحة المندوب</h1>'+noticeHtml()+button("تحديث العروض","refresh-courier")+
     '<div class="line"><span>اعتماد الحساب</span><b>'+(p?.approval_status==="approved"?"معتمد":"بانتظار الاعتماد")+'</b></div>'+
     '<div class="line"><span>حالة الاتصال</span><b>'+(p?.is_online?"متصل":"غير متصل")+'</b></div>'+
     '<div class="flow-actions">'+button(p?.is_online?"إيقاف استقبال الطلبات":"متاح لاستقبال الطلبات","courier-online",p?.approval_status!=="approved")+
@@ -252,7 +252,7 @@ function courierHistoryPage() {
 }
 function adminPage() {
   const x=state.adminOverview||{};
-  return '<section class="panel flow-panel"><div class="eyebrow">MISHWAR · الإدارة</div><h1>مركز التحكم</h1>'+noticeHtml()+
+  return '<section class="panel flow-panel"><div class="eyebrow">MISHWAR · الإدارة</div><h1>مركز التحكم</h1>'+noticeHtml()+button("تحديث المؤشرات","refresh-admin")+
     '<div class="cards"><div class="stat-card"><span>الطلبات</span><div class="stat-value">'+(x.orders??"—")+'</div></div>'+
     '<div class="stat-card"><span>المنشآت</span><div class="stat-value">'+(x.stores??"—")+'</div></div>'+
     '<div class="stat-card"><span>المندوبون المتصلون</span><div class="stat-value">'+(x.online_couriers??"—")+'</div></div>'+
@@ -508,6 +508,9 @@ async function click(event,navigate,rerender) {
     clearSession(); state.addresses=[];state.addressesLoaded=false;state.addressesAttempted=false;state.orders=[];state.ordersLoaded=false;state.ordersAttempted=false;
     notice("تم تسجيل الخروج."); navigate("/customer"); return true;
   }
+  if(action==="refresh-merchant"){state.merchantAttempted=false;await loadMerchantData(rerender);return true;}
+  if(action==="refresh-courier"){state.courierAttempted=false;await loadCourierData(rerender);return true;}
+  if(action==="refresh-admin"){state.adminAttempted=false;await loadAdminData(rerender);return true;}
   if (action==="offer-accept"||action==="offer-decline") {
     state.busy=true;
     try { await api("/courier/offers/"+encodeURIComponent(target.dataset.offerId)+"/respond",{method:"POST",body:{decision:action==="offer-accept"?"accepted":"declined"}}); notice(action==="offer-accept"?"تم قبول العرض.":"تم رفض العرض."); state.courierAttempted=false; }
