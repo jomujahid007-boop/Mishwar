@@ -43,7 +43,7 @@ create table if not exists storage.objects(
 create or replace function storage.foldername(name text) returns text[]
 language sql immutable as $fn$
   select case when array_length(string_to_array(name,'/'),1)>1
-    then string_to_array(name,'/')[1:array_length(string_to_array(name,'/'),1)-1]
+    then (string_to_array(name,'/'))[1:array_length(string_to_array(name,'/'),1)-1]
     else array[]::text[] end;
 $fn$;
 grant usage on schema storage to anon,authenticated;
