@@ -520,8 +520,9 @@ async function click(event,navigate,rerender) {
     rerender(); return true;
   }
   if(action==="courier-emergency") {
+    if(!window.confirm("سيتم تسجيل بلاغ لدى إدارة مشوار وإيقاف استقبال عروض جديدة. هل تريد المتابعة؟")) return true;
     let pos={}; try { pos=await getPosition(); } catch {}
-    try { await api("/courier/emergency",{method:"POST",body:{reason:"بلاغ طوارئ من تطبيق المندوب",latitude:pos.latitude,longitude:pos.longitude}}); notice("تم تسجيل البلاغ لدى إدارة مشوار وإيقاف استقبال عروض جديدة."); state.courierAttempted=false; }
+    try { await api("/courier/emergency",{method:"POST",body:{reason:"بلاغ طوارئ من تطبيق المندوب",latitude:pos.latitude,longitude:pos.longitude}}); notice("تم تسجيل البلاغ في قائمة إدارة مشوار وإيقاف استقبال عروض جديدة."); state.courierAttempted=false; }
     catch(e){notice(statusMessage(e));}
     await loadCourierData(rerender); rerender(); return true;
   }

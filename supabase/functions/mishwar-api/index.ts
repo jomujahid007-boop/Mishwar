@@ -233,7 +233,7 @@ Deno.serve(async (request: Request) => {
         p_longitude: typeof body.longitude === "number" ? body.longitude : null,
       });
       if (error) return reply(403, { error: safeError(error.message) });
-      return reply(201, { incident_id: data, notified: "mishwar_admin" });
+      return reply(201, { incident_id: data, queued_for_admin: true });
     }
 
     if (request.method === "POST" && route.endsWith("/courier/location")) {

@@ -26,3 +26,11 @@ body.dark{--canvas:#0f1a22;--surface:#172630;--ink:#edf4f4;--muted:#9babb1;--lin
 .flow-panel .line{align-items:center;gap:14px}
 .flow-panel .line small{display:block;color:var(--muted);margin-top:4px}
 @media(max-width:680px){.flow-panel{padding:15px}.top-link{padding:6px 8px;font-size:10px}}
+
+.flow-actions{display:flex;gap:9px;flex-wrap:wrap;margin:14px 0}
+.flow-actions .btn,.flow-actions a{display:inline-flex;align-items:center;justify-content:center}
+.stat-card{background:var(--surface);border:1px solid var(--line);border-radius:13px;padding:14px;min-width:0}
+.stat-card>span{font-size:11px;color:var(--muted)}
+.stat-value{font-size:22px;font-weight:800;margin-top:7px}
+.store-tag{font-size:10px;color:var(--teal);font-weight:800}
+.flow-panel .panel{box-shadow:none}
