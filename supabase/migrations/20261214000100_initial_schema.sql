@@ -184,18 +184,6 @@ create table public.courier_devices (
   approved_by uuid references public.profiles(id),
   created_at timestamptz not null default now()
 );
-create table public.courier_device_requests (
-  id uuid primary key default gen_random_uuid(),
-  courier_user_id uuid not null references public.courier_profiles(user_id) on delete cascade,
-  device_fingerprint_hash text not null check(device_fingerprint_hash ~ '^[0-9a-f]{64}$'),
-  status text not null default 'pending' check(status in ('pending','approved','rejected')),
-  requested_at timestamptz not null default now(),
-  reviewed_at timestamptz,
-  reviewed_by uuid references public.profiles(id),
-  unique(courier_user_id,device_fingerprint_hash)
-);
-create index courier_device_requests_pending_idx on public.courier_device_requests(status,requested_at);
-
 create table public.courier_locations (
   id bigint generated always as identity primary key,
   courier_user_id uuid not null references public.courier_profiles(user_id) on delete cascade,
@@ -227,12 +215,12 @@ create table public.orders (
   courier_user_id uuid references public.courier_profiles(user_id),
   city_id uuid not null references public.cities(id),
   address_id uuid references public.addresses(id),
-  delivery_address_snapshot jsonb not null default jsonb_build_object(),
+  delivery_address_snapshot jsonb not null default '{}'::jsonb,
   store_name_snapshot text not null default '',
   order_type text not null default 'store' check (order_type in ('store','errand','family')),
   status public.order_status not null default 'PLACED',
   payment_status public.payment_status not null default 'pending',
-  payment_details_snapshot jsonb not null default jsonb_build_object(),
+  payment_details_snapshot jsonb not null default '{}'::jsonb,
   currency text not null default 'SDG' check(currency='SDG'),
   items_subtotal_sdg bigint not null default 0 check(items_subtotal_sdg >= 0),
   delivery_fee_sdg bigint not null default 0 check(delivery_fee_sdg >= 0),
@@ -761,8 +749,7 @@ begin
   if coalesce(auth.jwt()->>'aal','aal1')<>'aal2' then raise exception 'OWNER_MFA_REQUIRED'; end if;
 end;
 $mishwar$;
-revoke all on function private.require_owner_mfa() from public,anon;
-grant execute on function private.require_owner_mfa() to authenticated;
+revoke all on function private.require_owner_mfa() from public,anon,authenticated;
 
 create or replace function private.transition_order(
   p_order_id uuid,
@@ -1178,25 +1165,14 @@ as $mishwar$ select private.verify_store_payment_profile(p_store_id); $mishwar$;
 revoke all on function public.verify_store_payment_profile(uuid) from public,anon;
 grant execute on function public.verify_store_payment_profile(uuid) to authenticated;
 
-create or replace function private.bind_courier_device(p_fingerprint_hash text)
-returns jsonb language plpgsql security definer
-set search_path=pg_catalog,public,auth,private,pg_temp
-as $mishwar$
-declare
-  v_actor uuid:=auth.uid();
-  v_device public.courier_devices;
-  v_request public.courier_device_requests;
-begin
-  if v_actor is null or not exists(select 1 from public.profiles p join public.courier_profiles cp on cp.user_id=p.id
-    where p.id=v_actor and p.role='courier' and p.status='active') then raise exception 'COURIER_NOT_ACTIVE'; end if;
-  if p_fingerprint_hash is null or p_fingerprint_hash !~ '^[0-9a-f]{64}
+create or replace function private.set_courier_online(p_online boolean)
 returns boolean language plpgsql security definer
 set search_path=pg_catalog,public,auth,private,pg_temp
 as $mishwar$
 declare v_actor uuid:=auth.uid();
 begin
   if v_actor is null or not exists(select 1 from public.profiles p where p.id=v_actor and p.role='courier' and p.status='active') then raise exception 'COURIER_NOT_ACTIVE'; end if;
-  if p_online and not exists(select 1 from public.courier_profiles cp join public.courier_devices cd on cd.courier_user_id=cp.user_id where cp.user_id=v_actor and cp.approval_status='approved' and cp.city_id is not null and cp.last_location_at>=now()-interval '3 minutes' and cd.approved_at is not null) then raise exception 'COURIER_LOCATION_REQUIRED'; end if;
+  if p_online and not exists(select 1 from public.courier_profiles cp where cp.user_id=v_actor and cp.approval_status='approved' and cp.city_id is not null and cp.last_location_at>=now()-interval '3 minutes') then raise exception 'COURIER_LOCATION_REQUIRED'; end if;
   update public.courier_profiles set is_online=p_online where user_id=v_actor;
   if not found then raise exception 'COURIER_PROFILE_NOT_FOUND'; end if;
   insert into public.audit_logs(actor_user_id,action,target_type,target_id,after_data)
@@ -1234,7 +1210,6 @@ begin
   where cp.city_id=v_order.city_id
     and cp.approval_status='approved'
     and cp.is_online=true
-    and exists(select 1 from public.courier_devices cd where cd.courier_user_id=cp.user_id and cd.approved_at is not null)
     and cp.last_location_at>=now()-interval '3 minutes'
     and loc.recorded_at>=now()-interval '3 minutes'
     and 6371.0*2*asin(sqrt(
@@ -1416,18 +1391,6 @@ $mishwar$;
 revoke all on function private.record_courier_emergency(text,uuid,double precision,double precision) from public,anon;
 grant execute on function private.record_courier_emergency(text,uuid,double precision,double precision) to authenticated;
 
-create or replace function public.bind_courier_device(p_fingerprint_hash text)
-returns jsonb language sql security invoker set search_path=public,private,pg_temp
-as $mishwar$ select private.bind_courier_device(p_fingerprint_hash); $mishwar$;
-revoke all on function public.bind_courier_device(text) from public,anon;
-grant execute on function public.bind_courier_device(text) to authenticated;
-
-create or replace function public.approve_courier_device(p_request_id uuid)
-returns jsonb language sql security invoker set search_path=public,private,pg_temp
-as $mishwar$ select private.approve_courier_device(p_request_id); $mishwar$;
-revoke all on function public.approve_courier_device(uuid) from public,anon;
-grant execute on function public.approve_courier_device(uuid) to authenticated;
-
 create or replace function public.set_courier_online(p_online boolean)
 returns boolean language sql security invoker set search_path=public,private,pg_temp
 as $mishwar$ select private.set_courier_online(p_online); $mishwar$;
@@ -1466,8 +1429,6 @@ begin
   if v_role='owner' then perform private.require_owner_mfa(); end if;
   select exists(select 1 from public.staff_permissions p where p.staff_user_id=v_actor and p.area='orders' and p.can_manage=true) into v_allowed;
   if v_role<>'owner' and not (v_role='staff' and v_allowed) then raise exception 'DISPATCH_FORBIDDEN'; end if;
-  if v_role='staff' and exists(select 1 from public.staff_cities sc where sc.staff_user_id=v_actor)
-    and not exists(select 1 from public.staff_cities sc join public.orders o on o.city_id=sc.city_id where sc.staff_user_id=v_actor and o.id=p_order_id) then raise exception 'CITY_SCOPE_FORBIDDEN'; end if;
   v_offer:=private.dispatch_next_courier(p_order_id);
   return v_offer;
 end;
@@ -1594,11 +1555,6 @@ create policy stores_public_read on public.stores for select to anon,authenticat
 create policy stores_owner_read on public.stores for select to authenticated using (owner_user_id=auth.uid() or public.current_app_role()='owner');
 create policy stores_owner_all on public.stores for all to authenticated using(public.current_app_role()='owner') with check(public.current_app_role()='owner');
 create policy store_payment_profile_merchant_read on public.store_payment_profiles for select to authenticated using(exists(select 1 from public.stores s where s.id=store_id and s.owner_user_id=auth.uid()));
-create policy store_payment_profile_staff_read on public.store_payment_profiles for select to authenticated using(
-  public.current_app_role()='staff' and exists(select 1 from public.staff_permissions p where p.staff_user_id=auth.uid() and p.area='finance' and (p.can_view or p.can_manage))
-  and exists(select 1 from public.stores s where s.id=store_id and (not exists(select 1 from public.staff_cities sc where sc.staff_user_id=auth.uid())
-    or exists(select 1 from public.staff_cities sc where sc.staff_user_id=auth.uid() and sc.city_id=s.city_id)))
-);
 create policy store_payment_profile_merchant_insert on public.store_payment_profiles for insert to authenticated with check(not is_verified and exists(select 1 from public.stores s where s.id=store_id and s.owner_user_id=auth.uid()));
 create policy store_payment_profile_merchant_update on public.store_payment_profiles for update to authenticated using(exists(select 1 from public.stores s where s.id=store_id and s.owner_user_id=auth.uid())) with check(exists(select 1 from public.stores s where s.id=store_id and s.owner_user_id=auth.uid()));
 create policy categories_public_read on public.categories for select to anon,authenticated using (is_active);
@@ -1615,31 +1571,16 @@ create policy orders_customer_insert on public.orders for insert to authenticate
 create policy orders_owner_read on public.orders for select to authenticated using(public.current_app_role()='owner');
 create policy orders_store_read on public.orders for select to authenticated using(exists(select 1 from public.stores s where s.id=store_id and s.owner_user_id=auth.uid()));
 create policy orders_courier_read on public.orders for select to authenticated using(courier_user_id=auth.uid());
-create policy orders_staff_read on public.orders for select to authenticated using(
-  public.current_app_role()='staff' and exists(select 1 from public.staff_permissions p where p.staff_user_id=auth.uid() and p.area='orders' and (p.can_view or p.can_manage))
-  and (not exists(select 1 from public.staff_cities sc where sc.staff_user_id=auth.uid())
-    or exists(select 1 from public.staff_cities sc where sc.staff_user_id=auth.uid() and sc.city_id=public.orders.city_id))
-);
 create policy orders_offer_read on public.orders for select to authenticated using(exists(select 1 from public.offers f where f.order_id=id and f.courier_user_id=auth.uid() and f.status='offered'));
 create policy order_items_read on public.order_items for select to authenticated using(exists(select 1 from public.orders o where o.id=order_id));
 create policy order_items_customer_insert on public.order_items for insert to authenticated with check(exists(select 1 from public.orders o where o.id=order_id and o.customer_user_id=auth.uid() and o.status='PLACED'));
 create policy order_events_read on public.order_events for select to authenticated using(exists(select 1 from public.orders o where o.id=order_id));
 create policy courier_profile_self_read on public.courier_profiles for select to authenticated using(user_id=auth.uid() or public.current_app_role()='owner');
-create policy courier_profile_staff_read on public.courier_profiles for select to authenticated using(
-  public.current_app_role()='staff' and exists(select 1 from public.staff_permissions p where p.staff_user_id=auth.uid() and p.area='couriers' and (p.can_view or p.can_manage))
-  and (not exists(select 1 from public.staff_cities sc where sc.staff_user_id=auth.uid())
-    or exists(select 1 from public.staff_cities sc where sc.staff_user_id=auth.uid() and sc.city_id=public.courier_profiles.city_id))
-);
 create policy courier_profile_self_insert on public.courier_profiles for insert to authenticated with check(user_id=auth.uid() and approval_status='pending');
 create policy courier_profile_self_update on public.courier_profiles for update to authenticated using(user_id=auth.uid() and approval_status='pending') with check(user_id=auth.uid() and approval_status='pending');
 create policy courier_locations_self_insert on public.courier_locations for insert to authenticated with check(courier_user_id=auth.uid() and exists(select 1 from public.courier_profiles cp where cp.user_id=auth.uid() and cp.approval_status='approved'));
 create policy offers_self_read on public.offers for select to authenticated using(courier_user_id=auth.uid());
 create policy incidents_self_read on public.incidents for select to authenticated using(user_id=auth.uid());
-create policy incidents_staff_read on public.incidents for select to authenticated using(
-  public.current_app_role()='staff' and exists(select 1 from public.staff_permissions p where p.staff_user_id=auth.uid() and p.area='couriers' and (p.can_view or p.can_manage))
-  and (not exists(select 1 from public.staff_cities sc where sc.staff_user_id=auth.uid())
-    or exists(select 1 from public.staff_cities sc join public.orders o on o.city_id=sc.city_id where sc.staff_user_id=auth.uid() and o.id=public.incidents.order_id))
-);
 create policy admin_alerts_staff_read on public.admin_alerts for select to authenticated using(
   public.current_app_role()='staff' and exists(select 1 from public.staff_permissions p where p.staff_user_id=auth.uid() and p.area='orders' and (p.can_view or p.can_manage))
   and (not exists(select 1 from public.staff_cities sc where sc.staff_user_id=auth.uid())
@@ -1653,11 +1594,6 @@ create policy notifications_self_update on public.notifications for update to au
 create policy loyalty_self_read on public.loyalty_ledger for select to authenticated using(user_id=auth.uid());
 create policy receipts_customer_read on public.receipts for select to authenticated using(uploaded_by=auth.uid());
 create policy receipts_merchant_read on public.receipts for select to authenticated using(exists(select 1 from public.orders o join public.stores s on s.id=o.store_id where o.id=order_id and s.owner_user_id=auth.uid()));
-create policy receipts_staff_read on public.receipts for select to authenticated using(
-  public.current_app_role()='staff' and exists(select 1 from public.staff_permissions p where p.staff_user_id=auth.uid() and p.area='finance' and (p.can_view or p.can_manage))
-  and exists(select 1 from public.orders o where o.id=order_id and (not exists(select 1 from public.staff_cities sc where sc.staff_user_id=auth.uid())
-    or exists(select 1 from public.staff_cities sc where sc.staff_user_id=auth.uid() and sc.city_id=o.city_id)))
-);
 create policy receipts_customer_insert on public.receipts for insert to authenticated with check(uploaded_by=auth.uid() and exists(select 1 from public.orders o where o.id=order_id and o.customer_user_id=auth.uid() and o.payment_status='pending'));
 create policy chat_threads_participant_read on public.chat_threads for select to authenticated using(customer_user_id=auth.uid() or assigned_staff_user_id=auth.uid());
 create policy chat_threads_customer_insert on public.chat_threads for insert to authenticated with check(customer_user_id=auth.uid());
@@ -1687,7 +1623,7 @@ do $$
 declare t text;
 begin
   foreach t in array array[
-    'store_hours','store_payment_profiles','incidents','admin_alerts','courier_device_requests','categories','products','option_groups','options','courier_profiles','courier_devices','courier_locations','offers','ratings','receipts','fraud_events',
+    'store_hours','store_payment_profiles','incidents','admin_alerts','categories','products','option_groups','options','courier_profiles','courier_devices','courier_locations','offers','ratings','receipts','fraud_events',
     'statement_payments','deposits','refunds','reconciliations','chat_threads','chat_messages','support_tickets','disputes','dispute_events','complaints',
     'promos','ad_campaigns','badges','push_subscriptions','jobs','files','ledger_accounts','ledger_journals','ledger_lines','statements','payouts'
   ] loop
@@ -1703,3 +1639,4 @@ grant select on public.cities,public.stores,public.categories,public.products to
 -- All order writes must pass through private, validated transactional functions.
 revoke insert,update,delete on public.orders,public.order_items,public.order_events from authenticated;
 revoke insert on public.receipts from authenticated;
+ 
