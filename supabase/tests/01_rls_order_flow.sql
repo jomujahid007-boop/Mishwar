@@ -96,11 +96,11 @@ end $$;
 set request.jwt.claim.sub = '22222222-2222-4222-8222-222222222222';
 set request.jwt.claims = '{"sub":"22222222-2222-4222-8222-222222222222","app_metadata":{"role":"merchant"}}';
 select public.transition_order('66666666-6666-4666-8666-666666666666','PLACED','ACCEPTED','receipt verified');
-select private.transition_order('66666666-6666-4666-8666-666666666666','ACCEPTED','PREPARING',null);
+select public.transition_order('66666666-6666-4666-8666-666666666666','ACCEPTED','PREPARING',null);
 select private.transition_order('66666666-6666-4666-8666-666666666666','PREPARING','READY',null);
 do $$ begin
   begin
-    perform private.transition_order('77777777-7777-4777-8777-777777777777','PLACED','ACCEPTED',null);
+    perform public.transition_order('77777777-7777-4777-8777-777777777777','PLACED','ACCEPTED',null);
     raise exception 'EXPECTED_PAYMENT_GATE';
   exception when others then
     if sqlerrm <> 'PAYMENT_NOT_VERIFIED' then raise; end if;
@@ -118,7 +118,7 @@ select private.transition_order('66666666-6666-4666-8666-666666666666','PICKED_U
 do $$ declare ok boolean; begin
   ok := public.verify_order_handover('66666666-6666-4666-8666-666666666666','0000');
   if ok then raise exception 'WRONG_HANDOVER_CODE_ACCEPTED'; end if;
-  select private.verify_order_handover('66666666-6666-4666-8666-666666666666','4321') into ok;
+  select public.verify_order_handover('66666666-6666-4666-8666-666666666666','4321') into ok;
   if not ok then raise exception 'VALID_HANDOVER_CODE_REJECTED'; end if;
 end $$;
 select private.transition_order('66666666-6666-4666-8666-666666666666','ON_THE_WAY','DELIVERED',null);
@@ -136,15 +136,19 @@ select id,'PLATFORM_BANK',1000,0 from journal
 union all
 select id,'PLATFORM_FEES',0,1000 from journal;
 
-do $ begin
+do $$ declare v_journal uuid; begin
   begin
     insert into public.ledger_journals(event_type,reference_id,description,created_by)
     values('qa_test','unbalanced-1','Unbalanced test journal','44444444-4444-4444-8444-444444444444')
-    returning id into strict _unused;
-  exception when undefined_column then
-    raise;
+    returning id into v_journal;
+    insert into public.ledger_lines(journal_id,account_code,debit_sdg,credit_sdg)
+    values(v_journal,'PLATFORM_BANK',500,0);
+    set constraints all immediate;
+    raise exception 'EXPECTED_LEDGER_BALANCE_FAILURE';
+  exception when others then
+    if sqlerrm <> 'LEDGER_JOURNAL_UNBALANCED' then raise; end if;
   end;
-end $;
+end $$;
 
 do $ declare n integer; status_value public.order_status; attempts integer; begin
   select status into status_value from public.orders where id='66666666-6666-4666-8666-666666666666';
