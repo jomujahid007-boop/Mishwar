@@ -1607,7 +1607,7 @@ create policy courier_profile_self_read on public.courier_profiles for select to
 create policy courier_profile_staff_read on public.courier_profiles for select to authenticated using(
   public.current_app_role()='staff' and exists(select 1 from public.staff_permissions p where p.staff_user_id=auth.uid() and p.area='couriers' and (p.can_view or p.can_manage))
   and (not exists(select 1 from public.staff_cities sc where sc.staff_user_id=auth.uid())
-    or exists(select 1 from public.staff_cities sc where sc.staff_user_id=auth.uid() and sc.city_id=city_id))
+    or exists(select 1 from public.staff_cities sc where sc.staff_user_id=auth.uid() and sc.city_id=public.courier_profiles.city_id))
 );
 create policy courier_profile_self_insert on public.courier_profiles for insert to authenticated with check(user_id=auth.uid() and approval_status='pending');
 create policy courier_profile_self_update on public.courier_profiles for update to authenticated using(user_id=auth.uid() and approval_status='pending') with check(user_id=auth.uid() and approval_status='pending');
