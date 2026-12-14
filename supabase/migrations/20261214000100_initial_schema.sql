@@ -1267,7 +1267,9 @@ begin
   if v_role not in ('owner','courier') and not (v_role='staff' and v_allowed) then raise exception 'DISPATCH_FORBIDDEN'; end if;
 
   for v_order in
-    select distinct order_id from public.offers where status='offered' and expires_at<=now()
+    select distinct f.order_id from public.offers f join public.orders o on o.id=f.order_id where f.status='offered' and f.expires_at<=now()
+      and (v_role<>'staff' or not exists(select 1 from public.staff_cities sc where sc.staff_user_id=v_actor)
+        or exists(select 1 from public.staff_cities sc where sc.staff_user_id=v_actor and sc.city_id=o.city_id))
   loop
     update public.offers set status='expired',responded_at=now()
     where order_id=v_order and status='offered' and expires_at<=now();
@@ -1278,6 +1280,8 @@ begin
   for v_order in
     select o.id from public.orders o
     where o.status='READY' and o.courier_user_id is null
+      and (v_role<>'staff' or not exists(select 1 from public.staff_cities sc where sc.staff_user_id=v_actor)
+        or exists(select 1 from public.staff_cities sc where sc.staff_user_id=v_actor and sc.city_id=o.city_id))
       and not exists(select 1 from public.offers f where f.order_id=o.id and f.status='offered' and f.expires_at>now())
   loop
     perform private.dispatch_next_courier(v_order);
@@ -1575,6 +1579,11 @@ create policy courier_profile_self_update on public.courier_profiles for update 
 create policy courier_locations_self_insert on public.courier_locations for insert to authenticated with check(courier_user_id=auth.uid() and exists(select 1 from public.courier_profiles cp where cp.user_id=auth.uid() and cp.approval_status='approved'));
 create policy offers_self_read on public.offers for select to authenticated using(courier_user_id=auth.uid());
 create policy incidents_self_read on public.incidents for select to authenticated using(user_id=auth.uid());
+create policy admin_alerts_staff_read on public.admin_alerts for select to authenticated using(
+  public.current_app_role()='staff' and exists(select 1 from public.staff_permissions p where p.staff_user_id=auth.uid() and p.area='orders' and (p.can_view or p.can_manage))
+  and (not exists(select 1 from public.staff_cities sc where sc.staff_user_id=auth.uid())
+    or exists(select 1 from public.staff_cities sc join public.orders o on o.city_id=sc.city_id where sc.staff_user_id=auth.uid() and o.id=order_id))
+);
 create policy payouts_self_read on public.payouts for select to authenticated using(courier_user_id=auth.uid());
 create policy statements_merchant_read on public.statements for select to authenticated using(exists(select 1 from public.stores s where s.id=store_id and s.owner_user_id=auth.uid()));
 create policy statement_payments_merchant_read on public.statement_payments for select to authenticated using(exists(select 1 from public.statements st join public.stores s on s.id=st.store_id where st.id=statement_id and s.owner_user_id=auth.uid()));
