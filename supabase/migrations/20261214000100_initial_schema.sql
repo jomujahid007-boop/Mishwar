@@ -1333,7 +1333,7 @@ begin
   ] loop
     execute format('alter table public.%I enable row level security', t);
   end loop;
-end; $;
+end; $$;
 
 create policy profiles_read_self_or_owner on public.profiles for select to authenticated
 using (id=auth.uid() or public.current_app_role()='owner');
@@ -1424,7 +1424,7 @@ begin
   ] loop
     execute format('create policy owner_all on public.%I for all to authenticated using (public.current_app_role() = ''owner'') with check (public.current_app_role() = ''owner'')', t);
   end loop;
-end; $;
+end; $$;
 
 -- Explicit table grants are required on new Supabase projects with Data API auto-exposure disabled.
 grant select,insert,update,delete on all tables in schema public to authenticated;
