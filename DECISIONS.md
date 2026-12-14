@@ -1,17 +1,30 @@
 # Mishwar — Engineering Decisions
 
-## 2026-12-14 — Foundation
-1. The repository was empty except for a minimal README; implementation starts from a clean Vite application.
-2. One installable PWA shell serves distinct route entry points for customer, courier, merchant, admin and public tracking.
-3. Arabic and RTL are the default. Cairo is the brand typeface. The interface uses the specified Mishwar palette and distinct courier, merchant and admin accents.
-4. This milestone is explicitly a UI foundation. Authentication, database persistence, dispatch, GPS, payments, ledger, chat, WhatsApp and AI are not connected; the interface must never imply otherwise.
-5. Money remains integer SDG and must be enforced server-side. No financial calculations or persistence are implemented in this milestone.
-6. The service worker caches only the public app shell. Private identity, prescription, receipt and customer records must never be cached publicly.
-7. No paid integrations or external credentials are enabled in this milestone.
+## Product contract
+The authoritative product brief is `Mishwar_Build_Prompt.md` supplied by the owner. Arabic-first RTL, Cairo typography, integer SDG, five interfaces, and no fabricated live behavior are mandatory.
 
-## Next implementation gates
-- Fastify API, PostgreSQL migrations, Zod validation, sessions, owner TOTP MFA, RBAC and immutable audit log.
-- Catalog, cart, order state machine, receipt evidence and merchant order board.
-- Courier device binding, GPS freshness, dispatch offers and QR handover.
-- Double-entry ledger, daily settlement, reconciliation and anti-fraud.
-- Guarded AI support, human escalation, WhatsApp Cloud API, errands and family orders.
+## 2026-12-14 — Repository baseline and foundation
+1. The original repository was a static Vite/PWA shell with no API, database, authentication, or automated tests.
+2. Keep the current PWA shell while building the backend in independently verifiable slices.
+3. Use Supabase Postgres/Auth/RLS for the hosted backend, pending owner selection of the organization for a new, separate Mishwar project. Existing Jo0oki, Super and ZOL Food projects must not be repurposed.
+4. The initial SQL schema is written but has **not** been applied to a hosted database. Never report it as live until a fresh project confirms the migration.
+5. Demo seed merchants and products are marked `is_demo=true`; public catalog RLS must exclude them.
+6. Store orders transfer customer funds directly to the merchant. Errands and family orders are separate payment flows. The platform must not claim to hold customer funds for store orders.
+7. All monetary fields use integer SDG. Delivery pricing is deterministic and shared in `src/domain/pricing.js`; the courier share is frozen in the order.
+8. Order status changes must be server-side, optimistic-lock guarded, actor-authorized, and appended to the event timeline. Delivery requires verified one-time handover.
+9. Owner authorization uses trusted `app_metadata` only. User-editable `user_metadata` must never grant privileges.
+10. No paid integrations, API credentials, or live financial actions are enabled.
+
+## Current verified scope
+- Delivery band calculations and order transition rules have automated Node tests.
+- SQL schema, RLS, private transition functions, seed data and API foundation are being added in source control.
+- A real database, owner MFA enrollment, WhatsApp verification, maps, storage, realtime and financial processing remain unconfigured/unverified.
+
+## Next gates
+1. Apply and validate schema on a new Mishwar database; run Supabase security/performance advisors.
+2. Complete owner MFA, phone verification, sessions, RBAC and audit enforcement.
+3. Complete catalog, merchant onboarding, order creation, receipts and merchant order board.
+4. Complete courier device binding, dispatch, location freshness, QR/OTP handover.
+5. Complete double-entry ledger, daily close, statements, payouts, anti-fraud and reconciliation.
+6. Complete support desks, guarded AI, WhatsApp, errands, family orders, promotions.
+7. Run five-role Playwright journeys at 390px and 1280px, security, accessibility, performance and backup/restore checks.
