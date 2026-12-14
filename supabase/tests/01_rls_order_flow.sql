@@ -49,7 +49,7 @@ insert into public.orders(
 )
 select '66666666-6666-4666-8666-666666666666',
  '11111111-1111-4111-8111-111111111111','55555555-5555-4555-8555-555555555555',
- '33333333-3333-4333-8333-333333333333',c.id,'store','PLACED','verified',
+ null,c.id,'store','PLACED','verified',
  50000,10000,0,60000,40,4000,6000,encode(digest('4321','sha256'),'hex'),'qa-order-1'
 from public.cities c where c.slug='khartoum'
 on conflict(id) do nothing;
