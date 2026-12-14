@@ -66,7 +66,7 @@ async function profile() {
 }
 function statusMessage(error) {
   const map={
-    BACKEND_NOT_CONFIGURED:"الخدمات الخلفية لم تُربط بعد.", AUTH_REQUIRED:"سجّل الدخول أولاً.",
+    BACKEND_NOT_CONFIGURED:"الخدمات الخلفية لم تُربط بعد.", AUTH_REQUIRED:"سجّل الدخول أولاً.", OWNER_MFA_REQUIRED:"يجب إكمال المصادقة الثنائية لمالك المنصة قبل تنفيذ هذا الإجراء.",
     INVALID_SESSION:"انتهت جلسة الدخول. سجّل الدخول من جديد.", ACCOUNT_NOT_ACTIVE:"حسابك بانتظار اكتمال التحقق والموافقة.",
     STORE_NOT_AVAILABLE:"المنشأة غير متاحة حالياً.", STORE_PAYMENT_DETAILS_MISSING:"المنشأة لم تعتمد بيانات التحويل البنكي بعد.",
     ADDRESS_NOT_FOUND:"عنوان التوصيل غير موجود في حسابك.", PRODUCT_NOT_AVAILABLE:"أحد المنتجات لم يعد متاحاً.",
