@@ -6,6 +6,11 @@ create type public.account_status as enum ('pending','active','suspended','block
 create type public.payment_status as enum ('pending','verified','rejected','refunded');
 create type public.order_status as enum ('PLACED','ACCEPTED','PREPARING','READY','ASSIGNED','PICKED_UP','ON_THE_WAY','DELIVERED','REJECTED','CANCELLED','EXPIRED');
 
+create schema if not exists private;
+revoke all on schema private from public, anon;
+
+grant usage on schema private to authenticated;
+
 create table public.profiles (
   id uuid primary key references auth.users(id) on delete cascade,
   role public.app_role not null default 'customer',
@@ -197,6 +202,18 @@ create table public.orders (
   platform_share_sdg bigint not null default 0 check(platform_share_sdg >= 0),
   expected_delivery_at timestamptz,
   needs_review boolean not null default false,
+  handover_code_hash text,
+  handover_verified_at timestamptz,
+  handover_attempts integer not null default 0 check(handover_attempts between 0 and 20),
+  tracking_token_hash text unique,
+  recipient_name text,
+  recipient_phone text,
+  gift_note text,
+  pickup_latitude double precision,
+  pickup_longitude double precision,
+  dropoff_latitude double precision,
+  dropoff_longitude double precision,
+  distance_km numeric(6,1),
   idempotency_key text not null,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now(),
@@ -515,55 +532,143 @@ language sql stable as $$
   select coalesce(auth.jwt() -> 'app_metadata' ->> 'role', 'customer');
 $$;
 
--- Atomic, optimistic-lock state transition. QR validation is performed by the trusted handover endpoint.
-create or replace function public.transition_order(
+-- Profile bootstrap: role is always customer. User metadata is used only for a display name.
+create or replace function public.handle_new_auth_user() returns trigger
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+begin
+  insert into public.profiles(id,role,status,display_name,phone_e164)
+  values (
+    new.id,
+    'customer',
+    'pending',
+    coalesce(nullif(trim(new.raw_user_meta_data->>'display_name'),''), nullif(new.email,''), nullif(new.phone,''), 'مستخدم'),
+    nullif(new.phone,'')
+  )
+  on conflict (id) do nothing;
+  return new;
+end;
+$$;
+revoke all on function public.handle_new_auth_user() from public, anon, authenticated;
+drop trigger if exists on_auth_user_created on auth.users;
+create trigger on_auth_user_created after insert on auth.users
+for each row execute function public.handle_new_auth_user();
+
+create or replace function public.prevent_profile_role_change() returns trigger
+language plpgsql
+set search_path = public, pg_temp
+as $$
+begin
+  if new.role <> old.role and public.current_app_role() <> 'owner'
+     and coalesce(current_setting('request.jwt.claim.role', true),'') <> 'service_role' then
+    raise exception 'ROLE_CHANGE_FORBIDDEN';
+  end if;
+  return new;
+end;
+$$;
+create trigger profiles_role_guard before update on public.profiles
+for each row execute function public.prevent_profile_role_change();
+
+-- Atomic optimistic-lock state transition. The private SECURITY DEFINER function
+-- is narrowly scoped, validates the caller and never accepts a client-supplied actor id.
+create or replace function private.transition_order(
   p_order_id uuid,
   p_expected_status public.order_status,
   p_next_status public.order_status,
   p_reason text default null
 ) returns public.orders
 language plpgsql
-security invoker
-set search_path = public, pg_temp
+security definer
+set search_path = pg_catalog, public, auth, private, pg_temp
 as $$
 declare
   v_order public.orders;
+  v_actor uuid := auth.uid();
+  v_role text := coalesce(auth.jwt() -> 'app_metadata' ->> 'role','customer');
+  v_store_owner boolean := false;
   v_allowed boolean := false;
 begin
-  if auth.uid() is null then raise exception 'AUTH_REQUIRED'; end if;
+  if v_actor is null then raise exception 'AUTH_REQUIRED'; end if;
   select * into v_order from public.orders where id = p_order_id for update;
   if not found then raise exception 'ORDER_NOT_FOUND'; end if;
   if v_order.status <> p_expected_status then raise exception 'ORDER_STATE_CONFLICT'; end if;
-  if v_order.customer_user_id <> auth.uid()
-     and v_order.courier_user_id is distinct from auth.uid()
-     and public.current_app_role() not in ('owner','staff')
-     and not exists (select 1 from public.stores s where s.id=v_order.store_id and s.owner_user_id=auth.uid())
-  then raise exception 'ORDER_FORBIDDEN'; end if;
 
-  v_allowed := case p_expected_status
-    when 'PLACED' then p_next_status in ('ACCEPTED','REJECTED','CANCELLED','EXPIRED')
-    when 'ACCEPTED' then p_next_status in ('PREPARING','CANCELLED')
-    when 'PREPARING' then p_next_status in ('READY','CANCELLED')
-    when 'READY' then p_next_status in ('ASSIGNED','CANCELLED')
-    when 'ASSIGNED' then p_next_status in ('PICKED_UP','CANCELLED')
-    when 'PICKED_UP' then p_next_status = 'ON_THE_WAY'
-    when 'ON_THE_WAY' then p_next_status = 'DELIVERED'
+  select exists(select 1 from public.stores s where s.id=v_order.store_id and s.owner_user_id=v_actor)
+    into v_store_owner;
+
+  v_allowed := case
+    when v_role in ('owner','staff') then
+      case p_expected_status
+        when 'PLACED' then p_next_status in ('ACCEPTED','REJECTED','CANCELLED','EXPIRED')
+        when 'ACCEPTED' then p_next_status in ('PREPARING','CANCELLED')
+        when 'PREPARING' then p_next_status in ('READY','CANCELLED')
+        when 'READY' then p_next_status in ('ASSIGNED','CANCELLED')
+        when 'ASSIGNED' then p_next_status in ('PICKED_UP','CANCELLED')
+        when 'PICKED_UP' then p_next_status='ON_THE_WAY'
+        when 'ON_THE_WAY' then p_next_status='DELIVERED'
+        else false end
+    when v_store_owner then
+      (p_expected_status='PLACED' and p_next_status in ('ACCEPTED','REJECTED'))
+      or (p_expected_status='ACCEPTED' and p_next_status='PREPARING')
+      or (p_expected_status='PREPARING' and p_next_status='READY')
+    when v_order.courier_user_id=v_actor then
+      (p_expected_status='ASSIGNED' and p_next_status='PICKED_UP')
+      or (p_expected_status='PICKED_UP' and p_next_status='ON_THE_WAY')
+    when v_order.customer_user_id=v_actor then
+      (p_expected_status='PLACED' and p_next_status='CANCELLED')
     else false end;
-  if not v_allowed then raise exception 'ORDER_TRANSITION_NOT_ALLOWED'; end if;
+
+  if not v_allowed then raise exception 'ORDER_TRANSITION_FORBIDDEN'; end if;
   if p_expected_status='PLACED' and p_next_status='ACCEPTED' and v_order.payment_status <> 'verified'
   then raise exception 'PAYMENT_NOT_VERIFIED'; end if;
-  if p_expected_status='ON_THE_WAY' and p_next_status='DELIVERED'
-     and public.current_app_role() <> 'owner'
+  if p_next_status='DELIVERED' and v_order.handover_verified_at is null
   then raise exception 'HANDOVER_QR_REQUIRED'; end if;
 
   update public.orders set status=p_next_status
    where id=p_order_id and status=p_expected_status returning * into v_order;
   if not found then raise exception 'ORDER_STATE_CONFLICT'; end if;
   insert into public.order_events(order_id,from_status,to_status,actor_user_id,reason)
-   values(p_order_id,p_expected_status,p_next_status,auth.uid(),p_reason);
+   values(p_order_id,p_expected_status,p_next_status,v_actor,p_reason);
   return v_order;
-end; $$;
-grant execute on function public.transition_order(uuid,public.order_status,public.order_status,text) to authenticated;
+end;
+$$;
+revoke all on function private.transition_order(uuid,public.order_status,public.order_status,text) from public, anon;
+grant execute on function private.transition_order(uuid,public.order_status,public.order_status,text) to authenticated;
+
+-- Verify the one-time handover code. Five invalid attempts mark the order for review.
+create or replace function private.verify_order_handover(p_order_id uuid,p_code text)
+returns boolean
+language plpgsql
+security definer
+set search_path = pg_catalog, public, auth, private, pg_temp
+as $$
+declare
+  v_order public.orders;
+  v_actor uuid := auth.uid();
+begin
+  if v_actor is null then raise exception 'AUTH_REQUIRED'; end if;
+  if p_code is null or p_code !~ '^[0-9]{4}$' then raise exception 'INVALID_HANDOVER_CODE'; end if;
+  select * into v_order from public.orders where id=p_order_id for update;
+  if not found then raise exception 'ORDER_NOT_FOUND'; end if;
+  if v_order.courier_user_id is distinct from v_actor or v_order.status <> 'ON_THE_WAY'
+  then raise exception 'HANDOVER_FORBIDDEN'; end if;
+  if v_order.handover_verified_at is not null then return true; end if;
+  if v_order.handover_attempts >= 5 then raise exception 'HANDOVER_LOCKED'; end if;
+  if v_order.handover_code_hash is null or v_order.handover_code_hash <> encode(digest(p_code,'sha256'),'hex') then
+    update public.orders set handover_attempts=handover_attempts+1,
+      needs_review=(handover_attempts+1 >= 5) where id=p_order_id;
+    raise exception 'INVALID_HANDOVER_CODE';
+  end if;
+  update public.orders set handover_verified_at=now() where id=p_order_id;
+  insert into public.order_events(order_id,from_status,to_status,actor_user_id,reason)
+    values(p_order_id,'ON_THE_WAY','ON_THE_WAY',v_actor,'QR/OTP handover verified');
+  return true;
+end;
+$$;
+revoke all on function private.verify_order_handover(uuid,text) from public, anon;
+grant execute on function private.verify_order_handover(uuid,text) to authenticated;
 
 -- RLS on every public table. New Supabase projects may not expose tables by default;
 -- explicit grants below are intentional and paired with policies.
@@ -587,6 +692,17 @@ create policy profiles_read_self_or_owner on public.profiles for select to authe
 using (id=auth.uid() or public.current_app_role()='owner');
 create policy profiles_update_self on public.profiles for update to authenticated
 using (id=auth.uid()) with check (id=auth.uid());
+create policy profiles_owner_all on public.profiles for all to authenticated
+using (public.current_app_role()='owner') with check (public.current_app_role()='owner');
+create policy owner_all_staff_permissions on public.staff_permissions for all to authenticated using(public.current_app_role()='owner') with check(public.current_app_role()='owner');
+create policy owner_all_staff_cities on public.staff_cities for all to authenticated using(public.current_app_role()='owner') with check(public.current_app_role()='owner');
+create policy staff_cities_self_read on public.staff_cities for select to authenticated using(staff_user_id=auth.uid());
+create policy owner_all_staff_desks on public.staff_desks for all to authenticated using(public.current_app_role()='owner') with check(public.current_app_role()='owner');
+create policy staff_desks_self_read on public.staff_desks for select to authenticated using(staff_user_id=auth.uid());
+create policy owner_all_owner_auth on public.owner_auth for all to authenticated using(public.current_app_role()='owner') with check(public.current_app_role()='owner');
+create policy stores_merchant_insert on public.stores for insert to authenticated with check(owner_user_id=auth.uid() and status='pending' and is_demo=false);
+create policy stores_merchant_update on public.stores for update to authenticated using(owner_user_id=auth.uid() and status='pending') with check(owner_user_id=auth.uid() and status='pending');
+create policy owner_all_cities on public.cities for all to authenticated using(public.current_app_role()='owner') with check(public.current_app_role()='owner');
 create policy cities_public_read on public.cities for select to anon,authenticated using (is_active);
 create policy stores_public_read on public.stores for select to anon,authenticated using (status='approved' and is_open and is_demo=false);
 create policy stores_owner_read on public.stores for select to authenticated using (owner_user_id=auth.uid() or public.current_app_role()='owner');
@@ -617,3 +733,21 @@ grant select on public.profiles,public.addresses,public.orders,public.order_item
   public.courier_profiles,public.notifications,public.loyalty_ledger to authenticated;
 grant insert on public.addresses,public.orders,public.order_events to authenticated;
 grant update (display_name,preferred_language) on public.profiles to authenticated;
+
+-- Owner policies for the remaining operational, finance and support tables.
+do $$
+declare t text;
+begin
+  foreach t in array array[
+    'store_hours','categories','products','option_groups','options','courier_devices','courier_locations','offers','ratings','receipts','fraud_events',
+    'statement_payments','deposits','refunds','reconciliations','chat_threads','chat_messages','support_tickets','disputes','dispute_events','complaints',
+    'promos','ad_campaigns','badges','push_subscriptions','jobs','files'
+  ] loop
+    execute format('create policy owner_all on public.%I for all to authenticated using (public.current_app_role() = ''owner'') with check (public.current_app_role() = ''owner'')', t);
+  end loop;
+end $$;
+
+-- Explicit table grants are required on new Supabase projects with Data API auto-exposure disabled.
+grant select,insert,update,delete on all tables in schema public to authenticated;
+grant usage,select on all sequences in schema public to authenticated;
+grant select on public.cities,public.stores,public.categories,public.products to anon;
