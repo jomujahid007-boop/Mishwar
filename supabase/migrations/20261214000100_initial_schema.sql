@@ -778,6 +778,7 @@ begin
     when v_order.courier_user_id=v_actor then
       (p_expected_status='ASSIGNED' and p_next_status='PICKED_UP')
       or (p_expected_status='PICKED_UP' and p_next_status='ON_THE_WAY')
+      or (p_expected_status='ON_THE_WAY' and p_next_status='DELIVERED' and v_order.handover_verified_at is not null)
     when v_order.customer_user_id=v_actor then
       (p_expected_status='PLACED' and p_next_status='CANCELLED')
     else false end;
