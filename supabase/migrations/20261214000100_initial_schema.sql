@@ -1,0 +1,619 @@
+-- Mishwar foundation schema. Apply to a NEW Mishwar Supabase project only.
+create extension if not exists pgcrypto;
+
+create type public.app_role as enum ('owner','staff','customer','courier','merchant');
+create type public.account_status as enum ('pending','active','suspended','blocked','deleted');
+create type public.payment_status as enum ('pending','verified','rejected','refunded');
+create type public.order_status as enum ('PLACED','ACCEPTED','PREPARING','READY','ASSIGNED','PICKED_UP','ON_THE_WAY','DELIVERED','REJECTED','CANCELLED','EXPIRED');
+
+create table public.profiles (
+  id uuid primary key references auth.users(id) on delete cascade,
+  role public.app_role not null default 'customer',
+  status public.account_status not null default 'pending',
+  display_name text not null,
+  phone_e164 text unique,
+  preferred_language text not null default 'ar' check (preferred_language in ('ar','en')),
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+create index profiles_role_status_idx on public.profiles(role,status);
+
+create table public.owner_auth (
+  user_id uuid primary key references public.profiles(id) on delete cascade,
+  totp_enrolled boolean not null default false,
+  recovery_codes_hash text[],
+  last_fresh_auth_at timestamptz,
+  created_at timestamptz not null default now()
+);
+create table public.staff_permissions (
+  id uuid primary key default gen_random_uuid(),
+  staff_user_id uuid not null references public.profiles(id) on delete cascade,
+  area text not null check (area in ('cities','merchants','couriers','finance','orders','content','support','staff','security')),
+  can_view boolean not null default false,
+  can_manage boolean not null default false,
+  unique(staff_user_id,area),
+  check (not can_manage or can_view)
+);
+create table public.staff_cities (
+  staff_user_id uuid not null references public.profiles(id) on delete cascade,
+  city_id uuid not null,
+  primary key(staff_user_id,city_id)
+);
+create table public.staff_desks (
+  staff_user_id uuid not null references public.profiles(id) on delete cascade,
+  desk text not null check (desk in ('reception','disputes','finance','stores','couriers','marketing')),
+  primary key(staff_user_id,desk)
+);
+
+create table public.cities (
+  id uuid primary key default gen_random_uuid(),
+  name_ar text not null,
+  name_en text not null,
+  slug text not null unique,
+  is_active boolean not null default true,
+  minimum_order_sdg bigint not null default 0 check (minimum_order_sdg >= 0),
+  map_center_lat double precision,
+  map_center_lng double precision,
+  created_at timestamptz not null default now()
+);
+alter table public.staff_cities add constraint staff_cities_city_fk foreign key(city_id) references public.cities(id) on delete cascade;
+
+create table public.stores (
+  id uuid primary key default gen_random_uuid(),
+  owner_user_id uuid references public.profiles(id) on delete restrict,
+  city_id uuid not null references public.cities(id),
+  vertical text not null check (vertical in ('restaurant','pharmacy','supermarket')),
+  name text not null,
+  slug text not null unique,
+  description text,
+  address_text text,
+  latitude double precision,
+  longitude double precision,
+  logo_path text,
+  cover_path text,
+  status text not null default 'pending' check (status in ('pending','approved','rejected','suspended')),
+  is_open boolean not null default false,
+  is_verified boolean not null default false,
+  is_demo boolean not null default false,
+  minimum_order_sdg bigint not null default 0 check (minimum_order_sdg >= 0),
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+create index stores_city_vertical_status_idx on public.stores(city_id,vertical,status,is_open);
+create table public.store_hours (
+  id uuid primary key default gen_random_uuid(),
+  store_id uuid not null references public.stores(id) on delete cascade,
+  weekday smallint not null check (weekday between 0 and 6),
+  opens_at time,
+  closes_at time,
+  is_closed boolean not null default false,
+  unique(store_id,weekday)
+);
+create table public.categories (
+  id uuid primary key default gen_random_uuid(),
+  store_id uuid references public.stores(id) on delete cascade,
+  vertical text not null check (vertical in ('restaurant','pharmacy','supermarket')),
+  name_ar text not null,
+  name_en text not null,
+  sort_order integer not null default 0,
+  is_active boolean not null default true
+);
+create table public.products (
+  id uuid primary key default gen_random_uuid(),
+  store_id uuid not null references public.stores(id) on delete cascade,
+  category_id uuid references public.categories(id) on delete set null,
+  name_ar text not null,
+  name_en text,
+  description text,
+  price_sdg bigint not null check (price_sdg >= 0),
+  image_path text,
+  is_available boolean not null default true,
+  requires_prescription boolean not null default false,
+  is_demo boolean not null default false,
+  created_at timestamptz not null default now()
+);
+create index products_store_available_idx on public.products(store_id,is_available);
+create table public.option_groups (
+  id uuid primary key default gen_random_uuid(),
+  product_id uuid not null references public.products(id) on delete cascade,
+  name_ar text not null,
+  is_required boolean not null default false,
+  min_select integer not null default 0 check (min_select >= 0),
+  max_select integer not null default 1 check (max_select >= min_select)
+);
+create table public.options (
+  id uuid primary key default gen_random_uuid(),
+  group_id uuid not null references public.option_groups(id) on delete cascade,
+  name_ar text not null,
+  price_delta_sdg bigint not null default 0
+);
+
+create table public.addresses (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references public.profiles(id) on delete cascade,
+  label text not null,
+  address_text text not null,
+  latitude double precision not null,
+  longitude double precision not null,
+  building text,
+  floor text,
+  notes text,
+  created_at timestamptz not null default now()
+);
+create index addresses_user_idx on public.addresses(user_id);
+
+create table public.courier_profiles (
+  user_id uuid primary key references public.profiles(id) on delete cascade,
+  vehicle_type text not null,
+  vehicle_plate text not null,
+  id_document_path text,
+  licence_path text,
+  photo_path text,
+  payout_method text,
+  payout_account_name text,
+  payout_account_ref_encrypted text,
+  approval_status text not null default 'pending' check (approval_status in ('pending','approved','rejected','suspended')),
+  is_online boolean not null default false,
+  last_location_at timestamptz,
+  created_at timestamptz not null default now()
+);
+create table public.courier_devices (
+  id uuid primary key default gen_random_uuid(),
+  courier_user_id uuid not null unique references public.courier_profiles(user_id) on delete cascade,
+  device_fingerprint_hash text not null unique,
+  approved_at timestamptz,
+  approved_by uuid references public.profiles(id),
+  created_at timestamptz not null default now()
+);
+create table public.courier_locations (
+  id bigint generated always as identity primary key,
+  courier_user_id uuid not null references public.courier_profiles(user_id) on delete cascade,
+  latitude double precision not null,
+  longitude double precision not null,
+  accuracy_m double precision,
+  recorded_at timestamptz not null default now()
+);
+create index courier_locations_recent_idx on public.courier_locations(courier_user_id,recorded_at desc);
+
+create table public.orders (
+  id uuid primary key default gen_random_uuid(),
+  order_number bigint generated always as identity unique,
+  customer_user_id uuid not null references public.profiles(id),
+  store_id uuid references public.stores(id),
+  courier_user_id uuid references public.courier_profiles(user_id),
+  city_id uuid not null references public.cities(id),
+  address_id uuid references public.addresses(id),
+  order_type text not null default 'store' check (order_type in ('store','errand','family')),
+  status public.order_status not null default 'PLACED',
+  payment_status public.payment_status not null default 'pending',
+  currency text not null default 'SDG' check(currency='SDG'),
+  items_subtotal_sdg bigint not null default 0 check(items_subtotal_sdg >= 0),
+  delivery_fee_sdg bigint not null default 0 check(delivery_fee_sdg >= 0),
+  tip_sdg bigint not null default 0 check(tip_sdg >= 0),
+  abroad_fee_sdg bigint not null default 0 check(abroad_fee_sdg >= 0),
+  total_sdg bigint not null default 0 check(total_sdg >= 0),
+  courier_percent integer not null default 40 check(courier_percent between 0 and 100),
+  courier_share_sdg bigint not null default 0 check(courier_share_sdg >= 0),
+  platform_share_sdg bigint not null default 0 check(platform_share_sdg >= 0),
+  expected_delivery_at timestamptz,
+  needs_review boolean not null default false,
+  idempotency_key text not null,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  unique(customer_user_id,idempotency_key),
+  check(courier_share_sdg + platform_share_sdg = delivery_fee_sdg)
+);
+create index orders_customer_created_idx on public.orders(customer_user_id,created_at desc);
+create index orders_store_status_idx on public.orders(store_id,status,created_at);
+create index orders_courier_status_idx on public.orders(courier_user_id,status,created_at);
+create table public.order_items (
+  id uuid primary key default gen_random_uuid(),
+  order_id uuid not null references public.orders(id) on delete cascade,
+  product_id uuid references public.products(id),
+  product_name_snapshot text not null,
+  quantity integer not null check(quantity between 1 and 100),
+  unit_price_sdg bigint not null check(unit_price_sdg >= 0),
+  options_snapshot jsonb not null default '[]'::jsonb,
+  line_total_sdg bigint not null check(line_total_sdg >= 0)
+);
+create table public.order_events (
+  id bigint generated always as identity primary key,
+  order_id uuid not null references public.orders(id) on delete cascade,
+  from_status public.order_status,
+  to_status public.order_status not null,
+  actor_user_id uuid references public.profiles(id),
+  reason text,
+  created_at timestamptz not null default now()
+);
+create index order_events_order_idx on public.order_events(order_id,id);
+
+create table public.offers (
+  id uuid primary key default gen_random_uuid(),
+  order_id uuid not null references public.orders(id) on delete cascade,
+  courier_user_id uuid not null references public.courier_profiles(user_id),
+  status text not null default 'offered' check(status in ('offered','accepted','declined','expired','cancelled')),
+  expires_at timestamptz not null,
+  responded_at timestamptz,
+  created_at timestamptz not null default now()
+);
+create index offers_courier_pending_idx on public.offers(courier_user_id,status,expires_at);
+create table public.ratings (
+  id uuid primary key default gen_random_uuid(),
+  order_id uuid not null references public.orders(id) on delete cascade,
+  author_user_id uuid not null references public.profiles(id),
+  target_user_id uuid references public.profiles(id),
+  store_id uuid references public.stores(id),
+  score smallint not null check(score between 1 and 5),
+  comment text,
+  created_at timestamptz not null default now()
+);
+create table public.receipts (
+  id uuid primary key default gen_random_uuid(),
+  order_id uuid not null references public.orders(id) on delete cascade,
+  uploaded_by uuid not null references public.profiles(id),
+  private_path text not null,
+  sha256_hash text not null,
+  perceptual_hash text,
+  transaction_reference text not null unique,
+  amount_sdg bigint not null check(amount_sdg > 0),
+  verification_status text not null default 'pending' check(verification_status in ('pending','verified','rejected')),
+  created_at timestamptz not null default now(),
+  unique(sha256_hash)
+);
+create table public.fraud_events (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid references public.profiles(id),
+  event_type text not null,
+  severity text not null default 'warning' check(severity in ('info','warning','critical')),
+  details jsonb not null default '{}'::jsonb,
+  created_at timestamptz not null default now()
+);
+
+create table public.ledger_accounts (
+  code text primary key,
+  name_ar text not null,
+  normal_balance text not null check(normal_balance in ('debit','credit'))
+);
+create table public.ledger_journals (
+  id uuid primary key default gen_random_uuid(),
+  event_type text not null,
+  reference_id text not null,
+  description text not null,
+  posted_at timestamptz not null default now(),
+  created_by uuid references public.profiles(id),
+  unique(event_type,reference_id)
+);
+create table public.ledger_lines (
+  id bigint generated always as identity primary key,
+  journal_id uuid not null references public.ledger_journals(id) on delete restrict,
+  account_code text not null references public.ledger_accounts(code),
+  debit_sdg bigint not null default 0 check(debit_sdg >= 0),
+  credit_sdg bigint not null default 0 check(credit_sdg >= 0),
+  check ((debit_sdg = 0) <> (credit_sdg = 0))
+);
+create index ledger_lines_journal_idx on public.ledger_lines(journal_id);
+create table public.statements (
+  id uuid primary key default gen_random_uuid(),
+  store_id uuid not null references public.stores(id),
+  period_start date not null,
+  period_end date not null,
+  amount_due_sdg bigint not null check(amount_due_sdg >= 0),
+  status text not null default 'unpaid' check(status in ('unpaid','pending_review','paid','rejected','overdue')),
+  due_at timestamptz,
+  created_at timestamptz not null default now(),
+  unique(store_id,period_start,period_end)
+);
+create table public.statement_payments (
+  id uuid primary key default gen_random_uuid(),
+  statement_id uuid not null references public.statements(id),
+  receipt_path text not null,
+  reference text not null,
+  amount_sdg bigint not null check(amount_sdg > 0),
+  status text not null default 'pending' check(status in ('pending','received','rejected')),
+  created_at timestamptz not null default now()
+);
+create table public.payouts (
+  id uuid primary key default gen_random_uuid(),
+  courier_user_id uuid not null references public.courier_profiles(user_id),
+  amount_sdg bigint not null check(amount_sdg >= 0),
+  period_start timestamptz not null,
+  period_end timestamptz not null,
+  status text not null default 'pending' check(status in ('pending','sent','disputed','cancelled')),
+  transfer_reference text,
+  sent_at timestamptz,
+  created_at timestamptz not null default now()
+);
+create table public.deposits (
+  id uuid primary key default gen_random_uuid(),
+  store_id uuid not null references public.stores(id),
+  amount_sdg bigint not null check(amount_sdg >= 0),
+  balance_sdg bigint not null check(balance_sdg between 0 and amount_sdg),
+  created_at timestamptz not null default now()
+);
+create table public.refunds (
+  id uuid primary key default gen_random_uuid(),
+  order_id uuid not null references public.orders(id),
+  amount_sdg bigint not null check(amount_sdg > 0),
+  reason text not null,
+  status text not null default 'pending' check(status in ('pending','approved','paid','rejected')),
+  proof_path text,
+  created_at timestamptz not null default now()
+);
+create table public.reconciliations (
+  id uuid primary key default gen_random_uuid(),
+  uploaded_by uuid not null references public.profiles(id),
+  source_file_path text not null,
+  total_rows integer not null default 0,
+  matched_rows integer not null default 0,
+  unmatched_rows integer not null default 0,
+  status text not null default 'pending' check(status in ('pending','completed','failed')),
+  created_at timestamptz not null default now()
+);
+
+create table public.chat_threads (
+  id uuid primary key default gen_random_uuid(),
+  customer_user_id uuid references public.profiles(id),
+  assigned_staff_user_id uuid references public.profiles(id),
+  department text not null check(department in ('reception','disputes','finance','stores','couriers','marketing')),
+  city_id uuid references public.cities(id),
+  status text not null default 'open' check(status in ('open','waiting_human','closed')),
+  created_at timestamptz not null default now()
+);
+create table public.chat_messages (
+  id uuid primary key default gen_random_uuid(),
+  thread_id uuid not null references public.chat_threads(id) on delete cascade,
+  sender_user_id uuid references public.profiles(id),
+  sender_kind text not null check(sender_kind in ('customer','staff','owner','ai','system')),
+  body text not null,
+  metadata jsonb not null default '{}'::jsonb,
+  created_at timestamptz not null default now()
+);
+create table public.support_tickets (
+  id uuid primary key default gen_random_uuid(),
+  thread_id uuid references public.chat_threads(id),
+  order_id uuid references public.orders(id),
+  opened_by uuid not null references public.profiles(id),
+  subject text not null,
+  status text not null default 'open' check(status in ('open','assigned','resolved','closed')),
+  created_at timestamptz not null default now()
+);
+create table public.disputes (
+  id uuid primary key default gen_random_uuid(),
+  order_id uuid not null references public.orders(id),
+  opened_by uuid not null references public.profiles(id),
+  status text not null default 'open' check(status in ('open','investigating','proposed','resolved','rejected')),
+  resolution text,
+  created_at timestamptz not null default now()
+);
+create table public.dispute_events (
+  id bigint generated always as identity primary key,
+  dispute_id uuid not null references public.disputes(id) on delete cascade,
+  actor_user_id uuid references public.profiles(id),
+  event_type text not null,
+  details jsonb not null default '{}'::jsonb,
+  created_at timestamptz not null default now()
+);
+create table public.complaints (
+  id uuid primary key default gen_random_uuid(),
+  order_id uuid references public.orders(id),
+  opened_by uuid not null references public.profiles(id),
+  subject text not null,
+  details text not null,
+  status text not null default 'open',
+  created_at timestamptz not null default now()
+);
+create table public.promos (
+  id uuid primary key default gen_random_uuid(),
+  code text not null unique,
+  discount_type text not null check(discount_type in ('fixed','percent','free_delivery')),
+  value integer not null default 0 check(value >= 0),
+  starts_at timestamptz,
+  ends_at timestamptz,
+  max_uses integer,
+  uses_count integer not null default 0,
+  is_active boolean not null default true
+);
+create table public.ad_campaigns (
+  id uuid primary key default gen_random_uuid(),
+  store_id uuid references public.stores(id),
+  title text not null,
+  placement text not null check(placement in ('home_banner','category_top')),
+  starts_at timestamptz not null,
+  ends_at timestamptz not null,
+  budget_sdg bigint not null check(budget_sdg >= 0),
+  status text not null default 'pending'
+);
+create table public.badges (
+  id uuid primary key default gen_random_uuid(),
+  store_id uuid not null references public.stores(id),
+  badge_type text not null,
+  starts_at timestamptz not null,
+  ends_at timestamptz not null,
+  is_active boolean not null default true
+);
+create table public.loyalty_ledger (
+  id bigint generated always as identity primary key,
+  user_id uuid not null references public.profiles(id),
+  order_id uuid references public.orders(id),
+  points_delta integer not null,
+  reason text not null,
+  created_at timestamptz not null default now()
+);
+create table public.notifications (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references public.profiles(id) on delete cascade,
+  title text not null,
+  body text not null,
+  read_at timestamptz,
+  created_at timestamptz not null default now()
+);
+create table public.push_subscriptions (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references public.profiles(id) on delete cascade,
+  endpoint text not null unique,
+  subscription jsonb not null,
+  created_at timestamptz not null default now()
+);
+create table public.settings (
+  key text primary key,
+  value jsonb not null,
+  updated_at timestamptz not null default now(),
+  updated_by uuid references public.profiles(id)
+);
+create table public.audit_logs (
+  id bigint generated always as identity primary key,
+  actor_user_id uuid references public.profiles(id),
+  action text not null,
+  target_type text not null,
+  target_id text,
+  before_data jsonb,
+  after_data jsonb,
+  ip_address inet,
+  created_at timestamptz not null default now()
+);
+create table public.jobs (
+  id uuid primary key default gen_random_uuid(),
+  job_type text not null,
+  payload jsonb not null default '{}'::jsonb,
+  run_at timestamptz not null,
+  attempts integer not null default 0,
+  status text not null default 'pending' check(status in ('pending','running','done','failed')),
+  created_at timestamptz not null default now()
+);
+create table public.files (
+  id uuid primary key default gen_random_uuid(),
+  owner_user_id uuid not null references public.profiles(id),
+  bucket text not null,
+  object_path text not null unique,
+  mime_type text not null,
+  size_bytes bigint not null check(size_bytes > 0),
+  purpose text not null check(purpose in ('receipt','identity','licence','prescription','delivery_proof','other')),
+  is_private boolean not null default true,
+  created_at timestamptz not null default now()
+);
+
+-- Timestamp maintenance.
+create or replace function public.set_updated_at() returns trigger
+language plpgsql set search_path = public, pg_temp as $$
+begin new.updated_at = now(); return new; end; $$;
+create trigger profiles_updated_at before update on public.profiles for each row execute function public.set_updated_at();
+create trigger stores_updated_at before update on public.stores for each row execute function public.set_updated_at();
+create trigger orders_updated_at before update on public.orders for each row execute function public.set_updated_at();
+
+-- Append-only records cannot be edited or deleted by ordinary application paths.
+create or replace function public.reject_immutable_mutation() returns trigger
+language plpgsql set search_path = public, pg_temp as $$
+begin raise exception 'IMMUTABLE_RECORD'; end; $$;
+create trigger order_events_immutable before update or delete on public.order_events for each row execute function public.reject_immutable_mutation();
+create trigger audit_logs_immutable before update or delete on public.audit_logs for each row execute function public.reject_immutable_mutation();
+create trigger ledger_journals_immutable before update or delete on public.ledger_journals for each row execute function public.reject_immutable_mutation();
+create trigger ledger_lines_immutable before update or delete on public.ledger_lines for each row execute function public.reject_immutable_mutation();
+
+-- Only JWT app_metadata is trusted for privileged roles; user_metadata is deliberately never consulted.
+create or replace function public.current_app_role() returns text
+language sql stable as $$
+  select coalesce(auth.jwt() -> 'app_metadata' ->> 'role', 'customer');
+$$;
+
+-- Atomic, optimistic-lock state transition. QR validation is performed by the trusted handover endpoint.
+create or replace function public.transition_order(
+  p_order_id uuid,
+  p_expected_status public.order_status,
+  p_next_status public.order_status,
+  p_reason text default null
+) returns public.orders
+language plpgsql
+security invoker
+set search_path = public, pg_temp
+as $$
+declare
+  v_order public.orders;
+  v_allowed boolean := false;
+begin
+  if auth.uid() is null then raise exception 'AUTH_REQUIRED'; end if;
+  select * into v_order from public.orders where id = p_order_id for update;
+  if not found then raise exception 'ORDER_NOT_FOUND'; end if;
+  if v_order.status <> p_expected_status then raise exception 'ORDER_STATE_CONFLICT'; end if;
+  if v_order.customer_user_id <> auth.uid()
+     and v_order.courier_user_id is distinct from auth.uid()
+     and public.current_app_role() not in ('owner','staff')
+     and not exists (select 1 from public.stores s where s.id=v_order.store_id and s.owner_user_id=auth.uid())
+  then raise exception 'ORDER_FORBIDDEN'; end if;
+
+  v_allowed := case p_expected_status
+    when 'PLACED' then p_next_status in ('ACCEPTED','REJECTED','CANCELLED','EXPIRED')
+    when 'ACCEPTED' then p_next_status in ('PREPARING','CANCELLED')
+    when 'PREPARING' then p_next_status in ('READY','CANCELLED')
+    when 'READY' then p_next_status in ('ASSIGNED','CANCELLED')
+    when 'ASSIGNED' then p_next_status in ('PICKED_UP','CANCELLED')
+    when 'PICKED_UP' then p_next_status = 'ON_THE_WAY'
+    when 'ON_THE_WAY' then p_next_status = 'DELIVERED'
+    else false end;
+  if not v_allowed then raise exception 'ORDER_TRANSITION_NOT_ALLOWED'; end if;
+  if p_expected_status='PLACED' and p_next_status='ACCEPTED' and v_order.payment_status <> 'verified'
+  then raise exception 'PAYMENT_NOT_VERIFIED'; end if;
+  if p_expected_status='ON_THE_WAY' and p_next_status='DELIVERED'
+     and public.current_app_role() <> 'owner'
+  then raise exception 'HANDOVER_QR_REQUIRED'; end if;
+
+  update public.orders set status=p_next_status
+   where id=p_order_id and status=p_expected_status returning * into v_order;
+  if not found then raise exception 'ORDER_STATE_CONFLICT'; end if;
+  insert into public.order_events(order_id,from_status,to_status,actor_user_id,reason)
+   values(p_order_id,p_expected_status,p_next_status,auth.uid(),p_reason);
+  return v_order;
+end; $$;
+grant execute on function public.transition_order(uuid,public.order_status,public.order_status,text) to authenticated;
+
+-- RLS on every public table. New Supabase projects may not expose tables by default;
+-- explicit grants below are intentional and paired with policies.
+do $$
+declare t text;
+begin
+  foreach t in array array[
+    'profiles','owner_auth','staff_permissions','staff_cities','staff_desks','cities','stores','store_hours',
+    'categories','products','option_groups','options','addresses','courier_profiles','courier_devices',
+    'courier_locations','orders','order_items','order_events','offers','ratings','receipts','fraud_events',
+    'ledger_accounts','ledger_journals','ledger_lines','statements','statement_payments','payouts','deposits',
+    'refunds','reconciliations','chat_threads','chat_messages','support_tickets','disputes','dispute_events',
+    'complaints','promos','ad_campaigns','badges','loyalty_ledger','notifications','push_subscriptions',
+    'settings','audit_logs','jobs','files'
+  ] loop
+    execute format('alter table public.%I enable row level security', t);
+  end loop;
+end $$;
+
+create policy profiles_read_self_or_owner on public.profiles for select to authenticated
+using (id=auth.uid() or public.current_app_role()='owner');
+create policy profiles_update_self on public.profiles for update to authenticated
+using (id=auth.uid()) with check (id=auth.uid());
+create policy cities_public_read on public.cities for select to anon,authenticated using (is_active);
+create policy stores_public_read on public.stores for select to anon,authenticated using (status='approved' and is_open and is_demo=false);
+create policy stores_owner_read on public.stores for select to authenticated using (owner_user_id=auth.uid() or public.current_app_role()='owner');
+create policy categories_public_read on public.categories for select to anon,authenticated using (is_active);
+create policy products_public_read on public.products for select to anon,authenticated
+using (is_available and is_demo=false and exists(select 1 from public.stores s where s.id=store_id and s.status='approved' and s.is_open and s.is_demo=false));
+create policy addresses_self_all on public.addresses for all to authenticated using(user_id=auth.uid()) with check(user_id=auth.uid());
+create policy orders_customer_read on public.orders for select to authenticated using(customer_user_id=auth.uid());
+create policy orders_customer_insert on public.orders for insert to authenticated with check(customer_user_id=auth.uid() and status='PLACED' and payment_status='pending');
+create policy orders_owner_read on public.orders for select to authenticated using(public.current_app_role()='owner');
+create policy orders_store_read on public.orders for select to authenticated using(exists(select 1 from public.stores s where s.id=store_id and s.owner_user_id=auth.uid()));
+create policy orders_courier_read on public.orders for select to authenticated using(courier_user_id=auth.uid());
+create policy order_items_read on public.order_items for select to authenticated using(exists(select 1 from public.orders o where o.id=order_id));
+create policy order_events_read on public.order_events for select to authenticated using(exists(select 1 from public.orders o where o.id=order_id));
+create policy courier_profile_self_read on public.courier_profiles for select to authenticated using(user_id=auth.uid() or public.current_app_role()='owner');
+create policy notifications_self on public.notifications for select to authenticated using(user_id=auth.uid());
+create policy loyalty_self_read on public.loyalty_ledger for select to authenticated using(user_id=auth.uid());
+create policy owner_all_settings on public.settings for all to authenticated using(public.current_app_role()='owner') with check(public.current_app_role()='owner');
+create policy owner_all_audit on public.audit_logs for select to authenticated using(public.current_app_role()='owner');
+create policy owner_all_finance_accounts on public.ledger_accounts for select to authenticated using(public.current_app_role()='owner');
+create policy owner_all_finance_journals on public.ledger_journals for select to authenticated using(public.current_app_role()='owner');
+create policy owner_all_finance_lines on public.ledger_lines for select to authenticated using(public.current_app_role()='owner');
+create policy owner_all_statements on public.statements for select to authenticated using(public.current_app_role()='owner');
+create policy owner_all_payouts on public.payouts for select to authenticated using(public.current_app_role()='owner');
+
+grant select on public.cities,public.stores,public.categories,public.products to anon,authenticated;
+grant select on public.profiles,public.addresses,public.orders,public.order_items,public.order_events,
+  public.courier_profiles,public.notifications,public.loyalty_ledger to authenticated;
+grant insert on public.addresses,public.orders,public.order_events to authenticated;
+grant update (display_name,preferred_language) on public.profiles to authenticated;
