@@ -103,7 +103,7 @@ do $$ declare n integer; changed integer; first_result jsonb; second_result json
 end $$;
 
 -- Customer receipt upload is private, duplicate evidence is flagged, and the merchant verifies payment.
-do $ declare
+do $$ declare
   v_order uuid;
   v_receipt jsonb;
   v_duplicate jsonb;
@@ -132,17 +132,17 @@ begin
   if (select status from public.profiles where id=auth.uid())<>'blocked' then
     raise exception 'THREE_FRAUD_STRIKES_MUST_BLOCK_ACCOUNT';
   end if;
-end $;
+end $$;
 
 set request.jwt.claim.sub = '22222222-2222-4222-8222-222222222222';
 set request.jwt.claims = '{"sub":"22222222-2222-4222-8222-222222222222","app_metadata":{"role":"merchant"}}';
-do $ declare v_order_id uuid; v_receipt_id uuid; v_payment public.payment_status; begin
+do $$ declare v_order_id uuid; v_receipt_id uuid; v_payment public.payment_status; begin
   select id into v_order_id from public.orders where idempotency_key='qa-create-order-0001';
   select id into v_receipt_id from public.receipts where transaction_reference='QA-TRANSFER-001';
   perform public.verify_order_payment(v_order_id,v_receipt_id,'verified','Bank transfer checked');
   select payment_status into v_payment from public.orders where id=v_order_id;
   if v_payment<>'verified' then raise exception 'MERCHANT_PAYMENT_VERIFICATION_FAILED'; end if;
-end $;
+end $$;
 
 select public.transition_order('66666666-6666-4666-8666-666666666666','PLACED','ACCEPTED','receipt verified');
 select public.transition_order('66666666-6666-4666-8666-666666666666','ACCEPTED','PREPARING',null);
@@ -158,18 +158,18 @@ end $$;
 
 set request.jwt.claim.sub = '44444444-4444-4444-8444-444444444444';
 set request.jwt.claims = '{"sub":"44444444-4444-4444-8444-444444444444","app_metadata":{"role":"owner"}}';
-do $ declare v_offer public.offers; begin
+do $$ declare v_offer public.offers; begin
   v_offer := public.create_dispatch_offer('66666666-6666-4666-8666-666666666666','33333333-3333-4333-8333-333333333333');
   if v_offer.status<>'offered' then raise exception 'DISPATCH_OFFER_NOT_CREATED'; end if;
-end $;
+end $$;
 
 set request.jwt.claim.sub = '33333333-3333-4333-8333-333333333333';
 set request.jwt.claims = '{"sub":"33333333-3333-4333-8333-333333333333","app_metadata":{"role":"courier"}}';
-do $ declare v_offer uuid; v_result jsonb; begin
+do $$ declare v_offer uuid; v_result jsonb; begin
   select id into v_offer from public.offers where order_id='66666666-6666-4666-8666-666666666666' and courier_user_id=auth.uid();
   v_result := public.respond_to_offer(v_offer,'accepted');
   if v_result->>'accepted'<>'true' then raise exception 'DISPATCH_OFFER_NOT_ACCEPTED'; end if;
-end $;
+end $$;
 select private.transition_order('66666666-6666-4666-8666-666666666666','ASSIGNED','PICKED_UP',null);
 select private.transition_order('66666666-6666-4666-8666-666666666666','PICKED_UP','ON_THE_WAY',null);
 do $$ declare ok boolean; begin
