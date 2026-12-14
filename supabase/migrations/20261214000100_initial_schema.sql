@@ -993,7 +993,7 @@ begin
   if not found then raise exception 'RECEIPT_NOT_FOUND'; end if;
 
   update public.receipts set verification_status=p_decision where id=p_receipt_id;
-  update public.orders set payment_status=p_decision where id=p_order_id returning * into v_order;
+  update public.orders set payment_status=p_decision::public.payment_status where id=p_order_id returning * into v_order;
   insert into public.order_events(order_id,from_status,to_status,actor_user_id,reason)
   values(p_order_id,v_order.status,v_order.status,v_actor,'Payment '||p_decision||coalesce(': '||left(p_reason,300),''));
   insert into public.audit_logs(actor_user_id,action,target_type,target_id,before_data,after_data)
