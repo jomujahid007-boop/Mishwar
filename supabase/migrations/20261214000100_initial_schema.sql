@@ -571,12 +571,13 @@ create trigger ledger_lines_immutable before update or delete on public.ledger_l
 
 -- Only JWT app_metadata is trusted for privileged roles; user_metadata is deliberately never consulted.
 create or replace function public.current_app_role() returns text
-language sql stable as $
+language sql stable as $fn$
   select coalesce(auth.jwt() -> 'app_metadata' ->> 'role', 'customer');
-$;
+$fn$;
 
 create or replace function public.guard_store_payment_profile() returns trigger
-language plpgsql set search_path = public, pg_temp as $
+language plpgsql set search_path = public, pg_temp as $fn$
+declare v_bank_fields_changed boolean := false;
 begin
   if tg_op='INSERT' then
     if new.is_verified and current_user not in ('postgres','supabase_admin')
@@ -585,12 +586,13 @@ begin
       raise exception 'PAYMENT_PROFILE_REQUIRES_OWNER_VERIFICATION';
     end if;
   else
-    if (new.bank_name,new.account_name,new.account_number,new.transfer_instructions)
-       is distinct from (old.bank_name,old.account_name,old.account_number,old.transfer_instructions) then
+    v_bank_fields_changed := (new.bank_name,new.account_name,new.account_number,new.transfer_instructions)
+       is distinct from (old.bank_name,old.account_name,old.account_number,old.transfer_instructions);
+    if v_bank_fields_changed then
       new.is_verified := false;
       new.verified_at := null;
     end if;
-    if new.is_verified is distinct from old.is_verified
+    if new.is_verified is distinct from old.is_verified and not v_bank_fields_changed
        and current_user not in ('postgres','supabase_admin')
        and public.current_app_role()<>'owner'
        and coalesce(current_setting('request.jwt.claim.role',true),'')<>'service_role' then
@@ -599,7 +601,7 @@ begin
   end if;
   new.updated_at := now();
   return new;
-end; $;
+end; $fn$;
 create trigger store_payment_profile_guard before insert or update on public.store_payment_profiles
 for each row execute function public.guard_store_payment_profile();
 
@@ -912,6 +914,331 @@ end;
 $$;
 revoke all on function private.create_store_order(uuid,uuid,jsonb,bigint,text) from public,anon;
 grant execute on function private.create_store_order(uuid,uuid,jsonb,bigint,text) to authenticated;
+
+-- Receipt registration and merchant payment verification are atomic and audited.
+create or replace function private.register_receipt(
+  p_order_id uuid,
+  p_private_path text,
+  p_sha256_hash text,
+  p_transaction_reference text,
+  p_amount_sdg bigint
+) returns jsonb
+language plpgsql
+security definer
+set search_path = pg_catalog, public, auth, private, storage, pg_temp
+as $mishwar$
+declare
+  v_actor uuid := auth.uid();
+  v_order public.orders;
+  v_receipt_id uuid;
+  v_strikes integer;
+  v_blocked boolean := false;
+begin
+  if v_actor is null then raise exception 'AUTH_REQUIRED'; end if;
+  if p_private_path is null or p_private_path not like v_actor::text||'/'||p_order_id::text||'/%' then
+    raise exception 'INVALID_RECEIPT_PATH';
+  end if;
+  if p_sha256_hash is null or p_sha256_hash !~* '^[0-9a-f]{64}
+create or replace function public.create_store_order(
+  p_store_id uuid,p_address_id uuid,p_items jsonb,p_tip_sdg bigint,p_idempotency_key text
+) returns jsonb
+language sql security invoker
+set search_path = public, private, pg_temp
+as $$ select private.create_store_order(p_store_id,p_address_id,p_items,p_tip_sdg,p_idempotency_key); $$;
+revoke all on function public.create_store_order(uuid,uuid,jsonb,bigint,text) from public,anon;
+grant execute on function public.create_store_order(uuid,uuid,jsonb,bigint,text) to authenticated;
+
+create or replace function public.transition_order(
+  p_order_id uuid,p_expected_status public.order_status,p_next_status public.order_status,p_reason text default null
+) returns public.orders
+language sql security invoker
+set search_path = public, private, pg_temp
+as $$ select private.transition_order(p_order_id,p_expected_status,p_next_status,p_reason); $$;
+revoke all on function public.transition_order(uuid,public.order_status,public.order_status,text) from public,anon;
+grant execute on function public.transition_order(uuid,public.order_status,public.order_status,text) to authenticated;
+
+create or replace function public.verify_order_handover(p_order_id uuid,p_code text)
+returns boolean
+language sql security invoker
+set search_path = public, private, pg_temp
+as $$ select private.verify_order_handover(p_order_id,p_code); $$;
+revoke all on function public.verify_order_handover(uuid,text) from public,anon;
+grant execute on function public.verify_order_handover(uuid,text) to authenticated;
+
+-- Private storage bucket for receipts and identity evidence. Never expose it publicly.
+insert into storage.buckets(id,name,public,file_size_limit,allowed_mime_types)
+values('mishwar-private','mishwar-private',false,10485760,array['image/jpeg','image/png','image/webp','application/pdf'])
+on conflict(id) do update set public=false,file_size_limit=10485760,allowed_mime_types=excluded.allowed_mime_types;
+alter table storage.objects enable row level security;
+create policy mishwar_private_upload on storage.objects for insert to authenticated
+with check(bucket_id='mishwar-private' and (storage.foldername(name))[1]=auth.uid()::text);
+create policy mishwar_private_read on storage.objects for select to authenticated
+using(bucket_id='mishwar-private' and (
+  (storage.foldername(name))[1]=auth.uid()::text
+  or exists(select 1 from public.receipts r join public.orders o on o.id=r.order_id
+    join public.stores s on s.id=o.store_id where r.private_path=name and s.owner_user_id=auth.uid())
+  or public.current_app_role()='owner'
+));
+create policy mishwar_private_delete on storage.objects for delete to authenticated
+using(bucket_id='mishwar-private' and (storage.foldername(name))[1]=auth.uid()::text);
+grant usage on schema storage to authenticated;
+grant select,insert,delete on storage.objects to authenticated;
+
+-- RLS on every public table. New Supabase projects may not expose tables by default;
+-- explicit grants below are intentional and paired with policies.
+do $$
+declare t text;
+begin
+  foreach t in array array[
+    'profiles','owner_auth','staff_permissions','staff_cities','staff_desks','cities','stores','store_hours',
+    'categories','products','option_groups','options','addresses','courier_profiles','courier_devices',
+    'courier_locations','orders','order_items','order_events','offers','ratings','receipts','fraud_events',
+    'ledger_accounts','ledger_journals','ledger_lines','statements','statement_payments','payouts','deposits',
+    'refunds','reconciliations','chat_threads','chat_messages','support_tickets','disputes','dispute_events',
+    'complaints','promos','ad_campaigns','badges','loyalty_ledger','notifications','push_subscriptions',
+    'settings','audit_logs','jobs','files'
+  ] loop
+    execute format('alter table public.%I enable row level security', t);
+  end loop;
+end $$;
+
+create policy profiles_read_self_or_owner on public.profiles for select to authenticated
+using (id=auth.uid() or public.current_app_role()='owner');
+create policy profiles_update_self on public.profiles for update to authenticated
+using (id=auth.uid()) with check (id=auth.uid());
+create policy profiles_owner_all on public.profiles for all to authenticated
+using (public.current_app_role()='owner') with check (public.current_app_role()='owner');
+create policy owner_all_staff_permissions on public.staff_permissions for all to authenticated using(public.current_app_role()='owner') with check(public.current_app_role()='owner');
+create policy owner_all_staff_cities on public.staff_cities for all to authenticated using(public.current_app_role()='owner') with check(public.current_app_role()='owner');
+create policy staff_cities_self_read on public.staff_cities for select to authenticated using(staff_user_id=auth.uid());
+create policy owner_all_staff_desks on public.staff_desks for all to authenticated using(public.current_app_role()='owner') with check(public.current_app_role()='owner');
+create policy staff_desks_self_read on public.staff_desks for select to authenticated using(staff_user_id=auth.uid());
+create policy owner_all_owner_auth on public.owner_auth for all to authenticated using(public.current_app_role()='owner') with check(public.current_app_role()='owner');
+create policy stores_merchant_insert on public.stores for insert to authenticated with check(owner_user_id=auth.uid() and status='pending' and is_demo=false);
+create policy stores_merchant_update on public.stores for update to authenticated using(owner_user_id=auth.uid() and status='pending') with check(owner_user_id=auth.uid() and status='pending');
+create policy owner_all_cities on public.cities for all to authenticated using(public.current_app_role()='owner') with check(public.current_app_role()='owner');
+create policy cities_public_read on public.cities for select to anon,authenticated using (is_active);
+create policy stores_public_read on public.stores for select to anon,authenticated using (status='approved' and is_open and is_demo=false);
+create policy stores_owner_read on public.stores for select to authenticated using (owner_user_id=auth.uid() or public.current_app_role()='owner');
+create policy stores_owner_all on public.stores for all to authenticated using(public.current_app_role()='owner') with check(public.current_app_role()='owner');
+create policy store_payment_profile_merchant_read on public.store_payment_profiles for select to authenticated using(exists(select 1 from public.stores s where s.id=store_id and s.owner_user_id=auth.uid()));
+create policy store_payment_profile_merchant_insert on public.store_payment_profiles for insert to authenticated with check(not is_verified and exists(select 1 from public.stores s where s.id=store_id and s.owner_user_id=auth.uid()));
+create policy store_payment_profile_merchant_update on public.store_payment_profiles for update to authenticated using(exists(select 1 from public.stores s where s.id=store_id and s.owner_user_id=auth.uid())) with check(exists(select 1 from public.stores s where s.id=store_id and s.owner_user_id=auth.uid()));
+create policy categories_public_read on public.categories for select to anon,authenticated using (is_active);
+create policy categories_merchant_all on public.categories for all to authenticated using(exists(select 1 from public.stores s where s.id=store_id and s.owner_user_id=auth.uid())) with check(exists(select 1 from public.stores s where s.id=store_id and s.owner_user_id=auth.uid()));
+create policy products_public_read on public.products for select to anon,authenticated
+using (is_available and is_demo=false and exists(select 1 from public.stores s where s.id=store_id and s.status='approved' and s.is_open and s.is_demo=false));
+create policy products_merchant_all on public.products for all to authenticated using(exists(select 1 from public.stores s where s.id=store_id and s.owner_user_id=auth.uid())) with check(exists(select 1 from public.stores s where s.id=store_id and s.owner_user_id=auth.uid()));
+create policy store_hours_merchant_all on public.store_hours for all to authenticated using(exists(select 1 from public.stores s where s.id=store_id and s.owner_user_id=auth.uid())) with check(exists(select 1 from public.stores s where s.id=store_id and s.owner_user_id=auth.uid()));
+create policy option_groups_merchant_all on public.option_groups for all to authenticated using(exists(select 1 from public.products p join public.stores s on s.id=p.store_id where p.id=product_id and s.owner_user_id=auth.uid())) with check(exists(select 1 from public.products p join public.stores s on s.id=p.store_id where p.id=product_id and s.owner_user_id=auth.uid()));
+create policy options_merchant_all on public.options for all to authenticated using(exists(select 1 from public.option_groups g join public.products p on p.id=g.product_id join public.stores s on s.id=p.store_id where g.id=group_id and s.owner_user_id=auth.uid())) with check(exists(select 1 from public.option_groups g join public.products p on p.id=g.product_id join public.stores s on s.id=p.store_id where g.id=group_id and s.owner_user_id=auth.uid()));
+create policy addresses_self_all on public.addresses for all to authenticated using(user_id=auth.uid()) with check(user_id=auth.uid());
+create policy orders_customer_read on public.orders for select to authenticated using(customer_user_id=auth.uid());
+create policy orders_customer_insert on public.orders for insert to authenticated with check(customer_user_id=auth.uid() and status='PLACED' and payment_status='pending');
+create policy orders_owner_read on public.orders for select to authenticated using(public.current_app_role()='owner');
+create policy orders_store_read on public.orders for select to authenticated using(exists(select 1 from public.stores s where s.id=store_id and s.owner_user_id=auth.uid()));
+create policy orders_courier_read on public.orders for select to authenticated using(courier_user_id=auth.uid());
+create policy order_items_read on public.order_items for select to authenticated using(exists(select 1 from public.orders o where o.id=order_id));
+create policy order_items_customer_insert on public.order_items for insert to authenticated with check(exists(select 1 from public.orders o where o.id=order_id and o.customer_user_id=auth.uid() and o.status='PLACED'));
+create policy order_events_read on public.order_events for select to authenticated using(exists(select 1 from public.orders o where o.id=order_id));
+create policy courier_profile_self_read on public.courier_profiles for select to authenticated using(user_id=auth.uid() or public.current_app_role()='owner');
+create policy courier_profile_self_insert on public.courier_profiles for insert to authenticated with check(user_id=auth.uid() and approval_status='pending');
+create policy courier_profile_self_update on public.courier_profiles for update to authenticated using(user_id=auth.uid() and approval_status='pending') with check(user_id=auth.uid() and approval_status='pending');
+create policy courier_locations_self_insert on public.courier_locations for insert to authenticated with check(courier_user_id=auth.uid() and exists(select 1 from public.courier_profiles cp where cp.user_id=auth.uid() and cp.approval_status='approved'));
+create policy offers_self_read on public.offers for select to authenticated using(courier_user_id=auth.uid());
+create policy payouts_self_read on public.payouts for select to authenticated using(courier_user_id=auth.uid());
+create policy statements_merchant_read on public.statements for select to authenticated using(exists(select 1 from public.stores s where s.id=store_id and s.owner_user_id=auth.uid()));
+create policy statement_payments_merchant_read on public.statement_payments for select to authenticated using(exists(select 1 from public.statements st join public.stores s on s.id=st.store_id where st.id=statement_id and s.owner_user_id=auth.uid()));
+create policy notifications_self on public.notifications for select to authenticated using(user_id=auth.uid());
+create policy notifications_self_update on public.notifications for update to authenticated using(user_id=auth.uid()) with check(user_id=auth.uid());
+create policy loyalty_self_read on public.loyalty_ledger for select to authenticated using(user_id=auth.uid());
+create policy receipts_customer_read on public.receipts for select to authenticated using(uploaded_by=auth.uid());
+create policy receipts_merchant_read on public.receipts for select to authenticated using(exists(select 1 from public.orders o join public.stores s on s.id=o.store_id where o.id=order_id and s.owner_user_id=auth.uid()));
+create policy receipts_customer_insert on public.receipts for insert to authenticated with check(uploaded_by=auth.uid() and exists(select 1 from public.orders o where o.id=order_id and o.customer_user_id=auth.uid() and o.payment_status='pending'));
+create policy chat_threads_participant_read on public.chat_threads for select to authenticated using(customer_user_id=auth.uid() or assigned_staff_user_id=auth.uid());
+create policy chat_threads_customer_insert on public.chat_threads for insert to authenticated with check(customer_user_id=auth.uid());
+create policy chat_messages_participant_read on public.chat_messages for select to authenticated using(exists(select 1 from public.chat_threads t where t.id=thread_id and (t.customer_user_id=auth.uid() or t.assigned_staff_user_id=auth.uid())));
+create policy chat_messages_participant_insert on public.chat_messages for insert to authenticated with check(sender_user_id=auth.uid() and sender_kind in ('customer','staff') and exists(select 1 from public.chat_threads t where t.id=thread_id and (t.customer_user_id=auth.uid() or t.assigned_staff_user_id=auth.uid()) and t.status<>'closed'));
+create policy support_tickets_self_read on public.support_tickets for select to authenticated using(opened_by=auth.uid());
+create policy support_tickets_self_insert on public.support_tickets for insert to authenticated with check(opened_by=auth.uid());
+create policy disputes_self_read on public.disputes for select to authenticated using(opened_by=auth.uid());
+create policy disputes_self_insert on public.disputes for insert to authenticated with check(opened_by=auth.uid() and exists(select 1 from public.orders o where o.id=order_id and o.customer_user_id=auth.uid()));
+create policy staff_permissions_self_read on public.staff_permissions for select to authenticated using(staff_user_id=auth.uid());
+create policy owner_all_settings on public.settings for all to authenticated using(public.current_app_role()='owner') with check(public.current_app_role()='owner');
+create policy owner_all_audit on public.audit_logs for select to authenticated using(public.current_app_role()='owner');
+create policy owner_all_finance_accounts on public.ledger_accounts for select to authenticated using(public.current_app_role()='owner');
+create policy owner_all_finance_journals on public.ledger_journals for select to authenticated using(public.current_app_role()='owner');
+create policy owner_all_finance_lines on public.ledger_lines for select to authenticated using(public.current_app_role()='owner');
+create policy owner_all_statements on public.statements for select to authenticated using(public.current_app_role()='owner');
+create policy owner_all_payouts on public.payouts for select to authenticated using(public.current_app_role()='owner');
+
+grant select on public.cities,public.stores,public.categories,public.products to anon,authenticated;
+grant select on public.profiles,public.addresses,public.orders,public.order_items,public.order_events,
+  public.courier_profiles,public.notifications,public.loyalty_ledger to authenticated;
+grant insert on public.addresses,public.orders,public.order_events to authenticated;
+grant update (display_name,preferred_language) on public.profiles to authenticated;
+
+-- Owner policies for the remaining operational, finance and support tables.
+do $$
+declare t text;
+begin
+  foreach t in array array[
+    'store_hours','store_payment_profiles','categories','products','option_groups','options','courier_profiles','courier_devices','courier_locations','offers','ratings','receipts','fraud_events',
+    'statement_payments','deposits','refunds','reconciliations','chat_threads','chat_messages','support_tickets','disputes','dispute_events','complaints',
+    'promos','ad_campaigns','badges','push_subscriptions','jobs','files','ledger_accounts','ledger_journals','ledger_lines','statements','payouts'
+  ] loop
+    execute format('create policy owner_all on public.%I for all to authenticated using (public.current_app_role() = ''owner'') with check (public.current_app_role() = ''owner'')', t);
+  end loop;
+end $$;
+
+-- Explicit table grants are required on new Supabase projects with Data API auto-exposure disabled.
+grant select,insert,update,delete on all tables in schema public to authenticated;
+grant usage,select on all sequences in schema public to authenticated;
+grant select on public.cities,public.stores,public.categories,public.products to anon;
+
+-- All order writes must pass through private, validated transactional functions.
+revoke insert,update,delete on public.orders,public.order_items,public.order_events from authenticated;
+revoke insert on public.receipts from authenticated;
+ then raise exception 'INVALID_RECEIPT_HASH'; end if;
+  if p_transaction_reference is null or length(trim(p_transaction_reference)) not between 3 and 120 then
+    raise exception 'INVALID_TRANSACTION_REFERENCE';
+  end if;
+  if p_amount_sdg is null or p_amount_sdg <= 0 then raise exception 'INVALID_RECEIPT_AMOUNT'; end if;
+  if not exists(select 1 from storage.objects o where o.bucket_id='mishwar-private' and o.name=p_private_path) then
+    raise exception 'RECEIPT_FILE_NOT_FOUND';
+  end if;
+
+  select * into v_order from public.orders
+    where id=p_order_id and customer_user_id=v_actor for update;
+  if not found then raise exception 'ORDER_NOT_FOUND'; end if;
+  if v_order.status <> 'PLACED' or v_order.payment_status not in ('pending','rejected') then
+    raise exception 'ORDER_NOT_AWAITING_PAYMENT';
+  end if;
+  if p_amount_sdg <> v_order.total_sdg then raise exception 'RECEIPT_AMOUNT_MISMATCH'; end if;
+
+  begin
+    insert into public.receipts(order_id,uploaded_by,private_path,sha256_hash,transaction_reference,amount_sdg)
+    values(p_order_id,v_actor,p_private_path,lower(p_sha256_hash),trim(p_transaction_reference),p_amount_sdg)
+    returning id into v_receipt_id;
+  exception when unique_violation then
+    insert into public.fraud_events(user_id,event_type,severity,details)
+    values(v_actor,'DUPLICATE_RECEIPT','critical',jsonb_build_object('order_id',p_order_id,'transaction_reference',p_transaction_reference,'sha256_hash',lower(p_sha256_hash)));
+    select count(*) into v_strikes from public.fraud_events
+      where user_id=v_actor and event_type='DUPLICATE_RECEIPT' and created_at > now()-interval '30 days';
+    if v_strikes >= 3 then
+      update public.profiles set status='blocked' where id=v_actor;
+      v_blocked := true;
+    end if;
+    insert into public.audit_logs(actor_user_id,action,target_type,target_id,after_data)
+    values(v_actor,'DUPLICATE_RECEIPT_REJECTED','order',p_order_id::text,jsonb_build_object('strikes',v_strikes,'blocked',v_blocked));
+    return jsonb_build_object('accepted',false,'reason','DUPLICATE_RECEIPT','strikes',v_strikes,'blocked',v_blocked);
+  end;
+
+  if v_order.payment_status='rejected' then
+    update public.orders set payment_status='pending' where id=p_order_id;
+  end if;
+  insert into public.audit_logs(actor_user_id,action,target_type,target_id,after_data)
+  values(v_actor,'RECEIPT_UPLOADED','order',p_order_id::text,jsonb_build_object('receipt_id',v_receipt_id,'amount_sdg',p_amount_sdg));
+  return jsonb_build_object('accepted',true,'receipt_id',v_receipt_id,'verification_status','pending');
+end;
+$mishwar$;
+revoke all on function private.register_receipt(uuid,text,text,text,bigint) from public,anon;
+grant execute on function private.register_receipt(uuid,text,text,text,bigint) to authenticated;
+
+create or replace function private.verify_order_payment(
+  p_order_id uuid,p_receipt_id uuid,p_decision text,p_reason text default null
+) returns public.orders
+language plpgsql
+security definer
+set search_path = pg_catalog, public, auth, private, pg_temp
+as $mishwar$
+declare
+  v_actor uuid := auth.uid();
+  v_role text := coalesce(auth.jwt()->'app_metadata'->>'role','customer');
+  v_order public.orders;
+  v_receipt public.receipts;
+  v_store_owner boolean := false;
+  v_staff_allowed boolean := false;
+begin
+  if v_actor is null then raise exception 'AUTH_REQUIRED'; end if;
+  if p_decision not in ('verified','rejected') then raise exception 'INVALID_PAYMENT_DECISION'; end if;
+  select * into v_order from public.orders where id=p_order_id for update;
+  if not found then raise exception 'ORDER_NOT_FOUND'; end if;
+  select exists(select 1 from public.stores s where s.id=v_order.store_id and s.owner_user_id=v_actor) into v_store_owner;
+  select exists(
+    select 1 from public.staff_permissions p
+    where p.staff_user_id=v_actor and p.area in ('finance','orders') and p.can_manage=true
+      and (not exists(select 1 from public.staff_cities sc where sc.staff_user_id=v_actor)
+        or exists(select 1 from public.staff_cities sc where sc.staff_user_id=v_actor and sc.city_id=v_order.city_id))
+  ) into v_staff_allowed;
+  if v_role<>'owner' and not v_store_owner and not (v_role='staff' and v_staff_allowed) then
+    raise exception 'PAYMENT_VERIFICATION_FORBIDDEN';
+  end if;
+  if v_order.status<>'PLACED' or v_order.payment_status not in ('pending','rejected') then
+    raise exception 'ORDER_NOT_AWAITING_PAYMENT';
+  end if;
+  select * into v_receipt from public.receipts
+    where id=p_receipt_id and order_id=p_order_id and verification_status='pending' for update;
+  if not found then raise exception 'RECEIPT_NOT_FOUND'; end if;
+
+  update public.receipts set verification_status=p_decision where id=p_receipt_id;
+  update public.orders set payment_status=p_decision where id=p_order_id returning * into v_order;
+  insert into public.order_events(order_id,from_status,to_status,actor_user_id,reason)
+  values(p_order_id,v_order.status,v_order.status,v_actor,'Payment '||p_decision||coalesce(': '||left(p_reason,300),''));
+  insert into public.audit_logs(actor_user_id,action,target_type,target_id,before_data,after_data)
+  values(v_actor,'PAYMENT_'||upper(p_decision),'order',p_order_id::text,
+    jsonb_build_object('payment_status',v_receipt.verification_status),
+    jsonb_build_object('payment_status',p_decision,'receipt_id',p_receipt_id,'reason',left(p_reason,300)));
+  return v_order;
+end;
+$mishwar$;
+revoke all on function private.verify_order_payment(uuid,uuid,text,text) from public,anon;
+grant execute on function private.verify_order_payment(uuid,uuid,text,text) to authenticated;
+
+create or replace function private.verify_store_payment_profile(p_store_id uuid)
+returns boolean
+language plpgsql
+security definer
+set search_path = pg_catalog, public, auth, private, pg_temp
+as $mishwar$
+declare v_actor uuid := auth.uid();
+begin
+  if v_actor is null or coalesce(auth.jwt()->'app_metadata'->>'role','')<>'owner' then
+    raise exception 'OWNER_REQUIRED';
+  end if;
+  update public.store_payment_profiles set is_verified=true,verified_at=now()
+    where store_id=p_store_id;
+  if not found then raise exception 'PAYMENT_PROFILE_NOT_FOUND'; end if;
+  insert into public.audit_logs(actor_user_id,action,target_type,target_id,after_data)
+  values(v_actor,'STORE_PAYMENT_PROFILE_VERIFIED','store',p_store_id::text,jsonb_build_object('verified',true));
+  return true;
+end;
+$mishwar$;
+revoke all on function private.verify_store_payment_profile(uuid) from public,anon;
+grant execute on function private.verify_store_payment_profile(uuid) to authenticated;
+
+create or replace function public.register_receipt(
+  p_order_id uuid,p_private_path text,p_sha256_hash text,p_transaction_reference text,p_amount_sdg bigint
+) returns jsonb
+language sql security invoker set search_path=public,private,pg_temp
+as $mishwar$ select private.register_receipt(p_order_id,p_private_path,p_sha256_hash,p_transaction_reference,p_amount_sdg); $mishwar$;
+revoke all on function public.register_receipt(uuid,text,text,text,bigint) from public,anon;
+grant execute on function public.register_receipt(uuid,text,text,text,bigint) to authenticated;
+
+create or replace function public.verify_order_payment(
+  p_order_id uuid,p_receipt_id uuid,p_decision text,p_reason text default null
+) returns public.orders
+language sql security invoker set search_path=public,private,pg_temp
+as $mishwar$ select private.verify_order_payment(p_order_id,p_receipt_id,p_decision,p_reason); $mishwar$;
+revoke all on function public.verify_order_payment(uuid,uuid,text,text) from public,anon;
+grant execute on function public.verify_order_payment(uuid,uuid,text,text) to authenticated;
+
+create or replace function public.verify_store_payment_profile(p_store_id uuid)
+returns boolean
+language sql security invoker set search_path=public,private,pg_temp
+as $mishwar$ select private.verify_store_payment_profile(p_store_id); $mishwar$;
+revoke all on function public.verify_store_payment_profile(uuid) from public,anon;
+grant execute on function public.verify_store_payment_profile(uuid) to authenticated;
 
 -- Public, invoker-rights RPC wrappers are exposed to PostgREST; privileged work remains private.
 create or replace function public.create_store_order(
