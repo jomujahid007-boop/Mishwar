@@ -268,6 +268,7 @@ create table public.offers (
   created_at timestamptz not null default now()
 );
 create index offers_courier_pending_idx on public.offers(courier_user_id,status,expires_at);
+create unique index offers_order_courier_unique on public.offers(order_id,courier_user_id);
 create table public.ratings (
   id uuid primary key default gen_random_uuid(),
   order_id uuid not null references public.orders(id) on delete cascade,
@@ -408,6 +409,19 @@ create table public.support_tickets (
   status text not null default 'open' check(status in ('open','assigned','resolved','closed')),
   created_at timestamptz not null default now()
 );
+create table public.incidents (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references public.profiles(id),
+  order_id uuid references public.orders(id),
+  reason text not null,
+  latitude double precision,
+  longitude double precision,
+  status text not null default 'open' check(status in ('open','acknowledged','resolved')),
+  created_at timestamptz not null default now(),
+  check(latitude is null or latitude between -90 and 90),
+  check(longitude is null or longitude between -180 and 180)
+);
+create index incidents_open_idx on public.incidents(status,created_at desc);
 create table public.disputes (
   id uuid primary key default gen_random_uuid(),
   order_id uuid not null references public.orders(id),
@@ -1082,6 +1096,141 @@ as $mishwar$ select private.verify_store_payment_profile(p_store_id); $mishwar$;
 revoke all on function public.verify_store_payment_profile(uuid) from public,anon;
 grant execute on function public.verify_store_payment_profile(uuid) to authenticated;
 
+create or replace function private.set_courier_online(p_online boolean)
+returns boolean language plpgsql security definer
+set search_path=pg_catalog,public,auth,private,pg_temp
+as $mishwar$
+declare v_actor uuid:=auth.uid();
+begin
+  if v_actor is null or not exists(select 1 from public.profiles p where p.id=v_actor and p.role='courier' and p.status='active') then raise exception 'COURIER_NOT_ACTIVE'; end if;
+  if p_online and not exists(select 1 from public.courier_profiles cp where cp.user_id=v_actor and cp.approval_status='approved') then raise exception 'COURIER_NOT_APPROVED'; end if;
+  update public.courier_profiles set is_online=p_online where user_id=v_actor;
+  if not found then raise exception 'COURIER_PROFILE_NOT_FOUND'; end if;
+  insert into public.audit_logs(actor_user_id,action,target_type,target_id,after_data)
+  values(v_actor,case when p_online then 'COURIER_ONLINE' else 'COURIER_OFFLINE' end,'courier',v_actor::text,jsonb_build_object('is_online',p_online));
+  return p_online;
+end;
+$mishwar$;
+revoke all on function private.set_courier_online(boolean) from public,anon;
+grant execute on function private.set_courier_online(boolean) to authenticated;
+
+create or replace function private.create_dispatch_offer(p_order_id uuid,p_courier_user_id uuid)
+returns public.offers language plpgsql security definer
+set search_path=pg_catalog,public,auth,private,pg_temp
+as $mishwar$
+declare
+  v_actor uuid:=auth.uid();
+  v_role text:=coalesce(auth.jwt()->'app_metadata'->>'role','customer');
+  v_order public.orders;
+  v_offer public.offers;
+  v_allowed boolean:=false;
+begin
+  if v_actor is null or not exists(select 1 from public.profiles p where p.id=v_actor and p.status='active' and p.role::text=v_role) then raise exception 'ACCOUNT_NOT_ACTIVE'; end if;
+  select exists(select 1 from public.staff_permissions p where p.staff_user_id=v_actor and p.area='orders' and p.can_manage=true
+    and (not exists(select 1 from public.staff_cities sc where sc.staff_user_id=v_actor)
+      or exists(select 1 from public.staff_cities sc where sc.staff_user_id=v_actor and sc.city_id=(select city_id from public.orders where id=p_order_id)))) into v_allowed;
+  if v_role<>'owner' and not (v_role='staff' and v_allowed) then raise exception 'DISPATCH_FORBIDDEN'; end if;
+  select * into v_order from public.orders where id=p_order_id for update;
+  if not found or v_order.status<>'READY' or v_order.courier_user_id is not null then raise exception 'ORDER_NOT_READY_FOR_DISPATCH'; end if;
+  if not exists(select 1 from public.profiles p join public.courier_profiles cp on cp.user_id=p.id
+    where p.id=p_courier_user_id and p.role='courier' and p.status='active' and cp.approval_status='approved' and cp.is_online=true) then
+    raise exception 'COURIER_NOT_AVAILABLE';
+  end if;
+  insert into public.offers(order_id,courier_user_id,expires_at)
+  values(p_order_id,p_courier_user_id,now()+interval '90 seconds')
+  returning * into v_offer;
+  insert into public.audit_logs(actor_user_id,action,target_type,target_id,after_data)
+  values(v_actor,'DISPATCH_OFFER_CREATED','order',p_order_id::text,jsonb_build_object('offer_id',v_offer.id,'courier_user_id',p_courier_user_id));
+  return v_offer;
+end;
+$mishwar$;
+revoke all on function private.create_dispatch_offer(uuid,uuid) from public,anon;
+grant execute on function private.create_dispatch_offer(uuid,uuid) to authenticated;
+
+create or replace function private.respond_to_offer(p_offer_id uuid,p_decision text)
+returns jsonb language plpgsql security definer
+set search_path=pg_catalog,public,auth,private,pg_temp
+as $mishwar$
+declare
+  v_actor uuid:=auth.uid();
+  v_offer public.offers;
+  v_order public.orders;
+begin
+  if v_actor is null or not exists(select 1 from public.profiles p join public.courier_profiles cp on cp.user_id=p.id
+    where p.id=v_actor and p.role='courier' and p.status='active' and cp.approval_status='approved') then raise exception 'COURIER_NOT_APPROVED'; end if;
+  if p_decision not in ('accepted','declined') then raise exception 'INVALID_OFFER_DECISION'; end if;
+  select * into v_offer from public.offers where id=p_offer_id and courier_user_id=v_actor for update;
+  if not found then raise exception 'OFFER_NOT_FOUND'; end if;
+  if v_offer.status<>'offered' then raise exception 'OFFER_ALREADY_RESPONDED'; end if;
+  if v_offer.expires_at<=now() then
+    update public.offers set status='expired',responded_at=now() where id=p_offer_id;
+    return jsonb_build_object('accepted',false,'reason','OFFER_EXPIRED');
+  end if;
+  if p_decision='declined' then
+    update public.offers set status='declined',responded_at=now() where id=p_offer_id;
+    return jsonb_build_object('accepted',false,'offer_id',p_offer_id);
+  end if;
+  select * into v_order from public.orders where id=v_offer.order_id for update;
+  if not found or v_order.status<>'READY' or v_order.courier_user_id is not null then raise exception 'ORDER_ALREADY_ASSIGNED'; end if;
+  update public.orders set courier_user_id=v_actor,status='ASSIGNED' where id=v_order.id returning * into v_order;
+  update public.offers set status='accepted',responded_at=now() where id=p_offer_id;
+  update public.offers set status='expired',responded_at=now() where order_id=v_order.id and id<>p_offer_id and status='offered';
+  update public.courier_profiles set is_online=false where user_id=v_actor;
+  insert into public.order_events(order_id,from_status,to_status,actor_user_id,reason)
+  values(v_order.id,'READY','ASSIGNED',v_actor,'Courier accepted dispatch offer');
+  insert into public.audit_logs(actor_user_id,action,target_type,target_id,after_data)
+  values(v_actor,'DISPATCH_OFFER_ACCEPTED','order',v_order.id::text,jsonb_build_object('offer_id',p_offer_id));
+  return jsonb_build_object('accepted',true,'order_id',v_order.id,'status',v_order.status);
+end;
+$mishwar$;
+revoke all on function private.respond_to_offer(uuid,text) from public,anon;
+grant execute on function private.respond_to_offer(uuid,text) to authenticated;
+
+create or replace function private.record_courier_emergency(p_reason text,p_order_id uuid default null,p_latitude double precision default null,p_longitude double precision default null)
+returns uuid language plpgsql security definer
+set search_path=pg_catalog,public,auth,private,pg_temp
+as $mishwar$
+declare v_actor uuid:=auth.uid(); v_incident uuid;
+begin
+  if v_actor is null or not exists(select 1 from public.profiles p join public.courier_profiles cp on cp.user_id=p.id
+    where p.id=v_actor and p.role='courier' and p.status='active' and cp.approval_status='approved') then raise exception 'COURIER_NOT_APPROVED'; end if;
+  if p_reason is null or length(trim(p_reason))<3 then raise exception 'INCIDENT_REASON_REQUIRED'; end if;
+  if p_order_id is not null and not exists(select 1 from public.orders o where o.id=p_order_id and o.courier_user_id=v_actor and o.status in ('ASSIGNED','PICKED_UP','ON_THE_WAY')) then raise exception 'INCIDENT_ORDER_NOT_ASSIGNED'; end if;
+  update public.courier_profiles set is_online=false where user_id=v_actor;
+  insert into public.incidents(user_id,order_id,reason,latitude,longitude)
+  values(v_actor,p_order_id,left(trim(p_reason),500),p_latitude,p_longitude) returning id into v_incident;
+  insert into public.audit_logs(actor_user_id,action,target_type,target_id,after_data)
+  values(v_actor,'COURIER_EMERGENCY_REPORTED','incident',v_incident::text,jsonb_build_object('order_id',p_order_id));
+  return v_incident;
+end;
+$mishwar$;
+revoke all on function private.record_courier_emergency(text,uuid,double precision,double precision) from public,anon;
+grant execute on function private.record_courier_emergency(text,uuid,double precision,double precision) to authenticated;
+
+create or replace function public.set_courier_online(p_online boolean)
+returns boolean language sql security invoker set search_path=public,private,pg_temp
+as $mishwar$ select private.set_courier_online(p_online); $mishwar$;
+revoke all on function public.set_courier_online(boolean) from public,anon;
+grant execute on function public.set_courier_online(boolean) to authenticated;
+
+create or replace function public.create_dispatch_offer(p_order_id uuid,p_courier_user_id uuid)
+returns public.offers language sql security invoker set search_path=public,private,pg_temp
+as $mishwar$ select private.create_dispatch_offer(p_order_id,p_courier_user_id); $mishwar$;
+revoke all on function public.create_dispatch_offer(uuid,uuid) from public,anon;
+grant execute on function public.create_dispatch_offer(uuid,uuid) to authenticated;
+
+create or replace function public.respond_to_offer(p_offer_id uuid,p_decision text)
+returns jsonb language sql security invoker set search_path=public,private,pg_temp
+as $mishwar$ select private.respond_to_offer(p_offer_id,p_decision); $mishwar$;
+revoke all on function public.respond_to_offer(uuid,text) from public,anon;
+grant execute on function public.respond_to_offer(uuid,text) to authenticated;
+
+create or replace function public.record_courier_emergency(p_reason text,p_order_id uuid default null,p_latitude double precision default null,p_longitude double precision default null)
+returns uuid language sql security invoker set search_path=public,private,pg_temp
+as $mishwar$ select private.record_courier_emergency(p_reason,p_order_id,p_latitude,p_longitude); $mishwar$;
+revoke all on function public.record_courier_emergency(text,uuid,double precision,double precision) from public,anon;
+grant execute on function public.record_courier_emergency(text,uuid,double precision,double precision) to authenticated;
+
 -- Public, invoker-rights RPC wrappers for core order operations.
 create or replace function public.create_store_order(
  p_store_id uuid,p_address_id uuid,p_items jsonb,p_tip_sdg bigint,p_idempotency_key text
@@ -1202,7 +1351,7 @@ do $$
 declare t text;
 begin
   foreach t in array array[
-    'store_hours','store_payment_profiles','categories','products','option_groups','options','courier_profiles','courier_devices','courier_locations','offers','ratings','receipts','fraud_events',
+    'store_hours','store_payment_profiles','incidents','categories','products','option_groups','options','courier_profiles','courier_devices','courier_locations','offers','ratings','receipts','fraud_events',
     'statement_payments','deposits','refunds','reconciliations','chat_threads','chat_messages','support_tickets','disputes','dispute_events','complaints',
     'promos','ad_campaigns','badges','push_subscriptions','jobs','files','ledger_accounts','ledger_journals','ledger_lines','statements','payouts'
   ] loop
