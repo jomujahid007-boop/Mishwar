@@ -85,6 +85,19 @@ create table public.stores (
   updated_at timestamptz not null default now()
 );
 create index stores_city_vertical_status_idx on public.stores(city_id,vertical,status,is_open);
+create table public.store_payment_profiles (
+  store_id uuid primary key references public.stores(id) on delete cascade,
+  bank_name text not null,
+  account_name text not null,
+  account_number text not null,
+  transfer_instructions text,
+  is_verified boolean not null default false,
+  verified_at timestamptz,
+  updated_at timestamptz not null default now(),
+  check(length(trim(bank_name)) between 2 and 100),
+  check(length(trim(account_name)) between 2 and 120),
+  check(length(trim(account_number)) between 4 and 80)
+);
 create table public.store_hours (
   id uuid primary key default gen_random_uuid(),
   store_id uuid not null references public.stores(id) on delete cascade,
@@ -191,6 +204,7 @@ create table public.orders (
   order_type text not null default 'store' check (order_type in ('store','errand','family')),
   status public.order_status not null default 'PLACED',
   payment_status public.payment_status not null default 'pending',
+  payment_details_snapshot jsonb not null default '{}'::jsonb,
   currency text not null default 'SDG' check(currency='SDG'),
   items_subtotal_sdg bigint not null default 0 check(items_subtotal_sdg >= 0),
   delivery_fee_sdg bigint not null default 0 check(delivery_fee_sdg >= 0),
@@ -557,9 +571,37 @@ create trigger ledger_lines_immutable before update or delete on public.ledger_l
 
 -- Only JWT app_metadata is trusted for privileged roles; user_metadata is deliberately never consulted.
 create or replace function public.current_app_role() returns text
-language sql stable as $$
+language sql stable as $
   select coalesce(auth.jwt() -> 'app_metadata' ->> 'role', 'customer');
-$$;
+$;
+
+create or replace function public.guard_store_payment_profile() returns trigger
+language plpgsql set search_path = public, pg_temp as $
+begin
+  if tg_op='INSERT' then
+    if new.is_verified and current_user not in ('postgres','supabase_admin')
+       and public.current_app_role()<>'owner'
+       and coalesce(current_setting('request.jwt.claim.role',true),'')<>'service_role' then
+      raise exception 'PAYMENT_PROFILE_REQUIRES_OWNER_VERIFICATION';
+    end if;
+  else
+    if (new.bank_name,new.account_name,new.account_number,new.transfer_instructions)
+       is distinct from (old.bank_name,old.account_name,old.account_number,old.transfer_instructions) then
+      new.is_verified := false;
+      new.verified_at := null;
+    end if;
+    if new.is_verified is distinct from old.is_verified
+       and current_user not in ('postgres','supabase_admin')
+       and public.current_app_role()<>'owner'
+       and coalesce(current_setting('request.jwt.claim.role',true),'')<>'service_role' then
+      raise exception 'PAYMENT_PROFILE_VERIFICATION_FORBIDDEN';
+    end if;
+  end if;
+  new.updated_at := now();
+  return new;
+end; $;
+create trigger store_payment_profile_guard before insert or update on public.store_payment_profiles
+for each row execute function public.guard_store_payment_profile();
 
 -- Profile bootstrap: role is always customer. User metadata is used only for a display name.
 create or replace function public.handle_new_auth_user() returns trigger
@@ -722,6 +764,7 @@ as $$
 declare
   v_actor uuid := auth.uid();
   v_store public.stores;
+  v_payment public.store_payment_profiles;
   v_address public.addresses;
   v_city public.cities;
   v_item record;
@@ -780,6 +823,10 @@ begin
   select * into v_store from public.stores
     where id=p_store_id and status='approved' and is_open=true and is_demo=false for share;
   if not found then raise exception 'STORE_NOT_AVAILABLE'; end if;
+  select * into v_payment from public.store_payment_profiles where store_id=v_store.id and is_verified=true;
+  if not found or coalesce(trim(v_payment.bank_name),'')='' or coalesce(trim(v_payment.account_number),'')='' then
+    raise exception 'STORE_PAYMENT_DETAILS_MISSING';
+  end if;
   select * into v_address from public.addresses where id=p_address_id and user_id=v_actor;
   if not found then raise exception 'ADDRESS_NOT_FOUND'; end if;
   select * into v_city from public.cities where id=v_store.city_id and is_active=true;
@@ -831,11 +878,12 @@ begin
   v_code := lpad(v_code_int::text,4,'0');
 
   insert into public.orders(
-    customer_user_id,store_id,city_id,address_id,order_type,status,payment_status,
+    customer_user_id,store_id,city_id,address_id,order_type,status,payment_status,payment_details_snapshot,
     items_subtotal_sdg,delivery_fee_sdg,tip_sdg,total_sdg,courier_percent,
     courier_share_sdg,platform_share_sdg,distance_km,handover_code_hash,idempotency_key
   ) values (
     v_actor,v_store.id,v_store.city_id,v_address.id,'store','PLACED','pending',
+    jsonb_build_object('bank_name',v_payment.bank_name,'account_name',v_payment.account_name,'account_number',v_payment.account_number,'instructions',v_payment.transfer_instructions),
     v_subtotal,v_fee,p_tip_sdg,v_total,v_courier_percent,
     v_courier_share,v_platform_share,v_distance_km,encode(digest(v_code,'sha256'),'hex'),p_idempotency_key
   ) returning * into v_order;
@@ -857,7 +905,8 @@ begin
     'handover_code',v_code,'distance_km',v_distance_km,'items_subtotal_sdg',v_subtotal,
     'delivery_fee_sdg',v_fee,'tip_sdg',p_tip_sdg,'total_sdg',v_total,
     'courier_percent',v_courier_percent,'courier_share_sdg',v_courier_share,
-    'platform_share_sdg',v_platform_share,'payment_status','pending'
+    'platform_share_sdg',v_platform_share,'payment_status','pending',
+    'payment_details',jsonb_build_object('bank_name',v_payment.bank_name,'account_name',v_payment.account_name,'account_number',v_payment.account_number,'instructions',v_payment.transfer_instructions)
   );
 end;
 $$;
@@ -928,6 +977,9 @@ create policy cities_public_read on public.cities for select to anon,authenticat
 create policy stores_public_read on public.stores for select to anon,authenticated using (status='approved' and is_open and is_demo=false);
 create policy stores_owner_read on public.stores for select to authenticated using (owner_user_id=auth.uid() or public.current_app_role()='owner');
 create policy stores_owner_all on public.stores for all to authenticated using(public.current_app_role()='owner') with check(public.current_app_role()='owner');
+create policy store_payment_profile_merchant_read on public.store_payment_profiles for select to authenticated using(exists(select 1 from public.stores s where s.id=store_id and s.owner_user_id=auth.uid()));
+create policy store_payment_profile_merchant_insert on public.store_payment_profiles for insert to authenticated with check(not is_verified and exists(select 1 from public.stores s where s.id=store_id and s.owner_user_id=auth.uid()));
+create policy store_payment_profile_merchant_update on public.store_payment_profiles for update to authenticated using(exists(select 1 from public.stores s where s.id=store_id and s.owner_user_id=auth.uid())) with check(exists(select 1 from public.stores s where s.id=store_id and s.owner_user_id=auth.uid()));
 create policy categories_public_read on public.categories for select to anon,authenticated using (is_active);
 create policy categories_merchant_all on public.categories for all to authenticated using(exists(select 1 from public.stores s where s.id=store_id and s.owner_user_id=auth.uid())) with check(exists(select 1 from public.stores s where s.id=store_id and s.owner_user_id=auth.uid()));
 create policy products_public_read on public.products for select to anon,authenticated
@@ -957,6 +1009,7 @@ create policy notifications_self on public.notifications for select to authentic
 create policy notifications_self_update on public.notifications for update to authenticated using(user_id=auth.uid()) with check(user_id=auth.uid());
 create policy loyalty_self_read on public.loyalty_ledger for select to authenticated using(user_id=auth.uid());
 create policy receipts_customer_read on public.receipts for select to authenticated using(uploaded_by=auth.uid());
+create policy receipts_merchant_read on public.receipts for select to authenticated using(exists(select 1 from public.orders o join public.stores s on s.id=o.store_id where o.id=order_id and s.owner_user_id=auth.uid()));
 create policy receipts_customer_insert on public.receipts for insert to authenticated with check(uploaded_by=auth.uid() and exists(select 1 from public.orders o where o.id=order_id and o.customer_user_id=auth.uid() and o.payment_status='pending'));
 create policy chat_threads_participant_read on public.chat_threads for select to authenticated using(customer_user_id=auth.uid() or assigned_staff_user_id=auth.uid());
 create policy chat_threads_customer_insert on public.chat_threads for insert to authenticated with check(customer_user_id=auth.uid());
@@ -986,7 +1039,7 @@ do $$
 declare t text;
 begin
   foreach t in array array[
-    'store_hours','categories','products','option_groups','options','courier_profiles','courier_devices','courier_locations','offers','ratings','receipts','fraud_events',
+    'store_hours','store_payment_profiles','categories','products','option_groups','options','courier_profiles','courier_devices','courier_locations','offers','ratings','receipts','fraud_events',
     'statement_payments','deposits','refunds','reconciliations','chat_threads','chat_messages','support_tickets','disputes','dispute_events','complaints',
     'promos','ad_campaigns','badges','push_subscriptions','jobs','files','ledger_accounts','ledger_journals','ledger_lines','statements','payouts'
   ] loop
