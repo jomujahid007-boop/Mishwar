@@ -15,6 +15,7 @@ function cfg() { return window.MISHWAR_CONFIG || {}; }
 function base() { const c=cfg(); return c.supabaseUrl && c.publishableKey ? c.supabaseUrl.replace(/\/$/,"") : ""; }
 function esc(value) { return String(value ?? "").replace(/[&<>"']/g, c => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[c])); }
 function money(value) { return new Intl.NumberFormat("ar-SD").format(Number(value || 0)) + " ج.س"; }
+function currentAal() { try { const part=state.session?.access_token.split(".")[1].replace(/-/g,"+").replace(/_/g,"/"); return JSON.parse(atob(part)).aal||"aal1"; } catch { return "aal1"; } }
 function saveSession(session) { state.session=session; localStorage.setItem(sessionKey,JSON.stringify(session)); state.profile=null; }
 function clearSession() { state.session=null; state.profile=null; localStorage.removeItem(sessionKey); }
 function headers(extra) {
@@ -252,7 +253,8 @@ function courierHistoryPage() {
 }
 function adminPage() {
   const x=state.adminOverview||{};
-  return '<section class="panel flow-panel"><div class="eyebrow">MISHWAR · الإدارة</div><h1>مركز التحكم</h1>'+noticeHtml()+button("تحديث المؤشرات","refresh-admin")+
+  const mfaNotice=state.profile?.role==="owner"&&currentAal()!=="aal2"?'<div class="notice">المصادقة الثنائية TOTP مطلوبة لمالك المنصة قبل تنفيذ إجراءات التوزيع والاعتمادات المالية. الإجراءات الحساسة محمية على مستوى قاعدة البيانات.</div>':"";
+  return '<section class="panel flow-panel"><div class="eyebrow">MISHWAR · الإدارة</div><h1>مركز التحكم</h1>'+noticeHtml()+mfaNotice+button("تحديث المؤشرات","refresh-admin")+
     '<div class="cards"><div class="stat-card"><span>الطلبات</span><div class="stat-value">'+(x.orders??"—")+'</div></div>'+
     '<div class="stat-card"><span>المنشآت</span><div class="stat-value">'+(x.stores??"—")+'</div></div>'+
     '<div class="stat-card"><span>المندوبون المتصلون</span><div class="stat-value">'+(x.online_couriers??"—")+'</div></div>'+
