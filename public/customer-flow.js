@@ -78,8 +78,8 @@ function statusMessage(error) {
 }
 function notice(text) { state.notice=text; }
 function noticeHtml() { return state.notice ? '<div class="notice" id="flow-notice">'+esc(state.notice)+'</div>' : ""; }
-function field(label,name,placeholder,type) {
-  return '<label class="flow-field"><span>'+esc(label)+'</span><input name="'+esc(name)+'" type="'+(type||"text")+'" placeholder="'+esc(placeholder||"")+'"'+(type==="number"?' step="any"':'')+' required /></label>';
+function field(label,name,placeholder,type,required) {
+  return '<label class="flow-field"><span>'+esc(label)+'</span><input name="'+esc(name)+'" type="'+(type||"text")+'" placeholder="'+esc(placeholder||"")+'"'+(type==="number"?' step="any"':'')+(required===false?'':' required')+' /></label>';
 }
 function button(label,action,disabled) {
   return '<button class="btn" type="button" data-flow-action="'+action+'" '+(disabled?"disabled":"")+'>'+esc(label)+'</button>';
@@ -134,8 +134,8 @@ function addressesPage() {
     field("وصف العنوان","address_text","الحي والشارع والعلامة المميزة")+
     field("خط العرض Latitude","latitude","15.5007","number")+
     field("خط الطول Longitude","longitude","32.5599","number")+
-    field("المبنى (اختياري)","building","رقم المبنى")+
-    field("ملاحظات (اختياري)","notes","تعليمات للمندوب")+
+    field("المبنى (اختياري)","building","رقم المبنى","text",false)+
+    field("ملاحظات (اختياري)","notes","تعليمات للمندوب","text",false)+
     '<button class="btn" type="submit">حفظ العنوان</button></form>'+
     '<p class="sub">خريطة تحديد الموقع ستضاف بعد اختيار مزود خرائط مجاني مناسب. لا نستخدم إحداثيات تقديرية.</p></section>';
 }
