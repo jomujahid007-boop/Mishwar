@@ -59,7 +59,7 @@ reset role;
 set role authenticated;
 set request.jwt.claim.sub = '11111111-1111-4111-8111-111111111111';
 set request.jwt.claims = '{"sub":"11111111-1111-4111-8111-111111111111","app_metadata":{"role":"customer"}}';
-do $ declare n integer; changed integer; first_result jsonb; second_result jsonb; begin
+do $$ declare n integer; changed integer; first_result jsonb; second_result jsonb; begin
   first_result := public.create_store_order(
     '55555555-5555-4555-8555-555555555555',
     '99999999-9999-4999-8999-999999999999',
