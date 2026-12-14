@@ -1275,7 +1275,7 @@ grant execute on function public.verify_order_handover(uuid,text) to authenticat
 
 -- Private receipt bucket. Object names are user_id/order_id/filename.
 insert into storage.buckets(id,name,public,file_size_limit,allowed_mime_types)
-values('mishwar-private','mishwar-private',false,5242880,array['image/jpeg','image/png','image/webp','application/pdf'])
+values('mishwar-private','mishwar-private',false,10485760,array['image/jpeg','image/png','image/webp','application/pdf'])
 on conflict(id) do update set public=false,file_size_limit=excluded.file_size_limit,allowed_mime_types=excluded.allowed_mime_types;
 grant usage on schema storage to authenticated;
 grant select,insert,delete on storage.objects to authenticated;
@@ -1293,7 +1293,9 @@ using(bucket_id='mishwar-private' and exists(select 1 from public.receipts r
   join public.orders o on o.id=r.order_id join public.stores s on s.id=o.store_id
   where r.private_path=name and (s.owner_user_id=auth.uid()
     or (public.current_app_role()='staff' and exists(select 1 from public.staff_permissions p
-      where p.staff_user_id=auth.uid() and p.area in ('finance','orders') and p.can_manage=true)))));
+      where p.staff_user_id=auth.uid() and p.area in ('finance','orders') and p.can_manage=true
+      and (not exists(select 1 from public.staff_cities sc where sc.staff_user_id=auth.uid())
+        or exists(select 1 from public.staff_cities sc where sc.staff_user_id=auth.uid() and sc.city_id=o.city_id))))));
 create policy mishwar_receipt_owner_read on storage.objects for select to authenticated
 using(bucket_id='mishwar-private' and public.current_app_role()='owner');
 create policy mishwar_receipt_customer_delete_unregistered on storage.objects for delete to authenticated
