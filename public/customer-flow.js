@@ -213,7 +213,8 @@ async function loadMerchantData(rerender) {
   rerender();
 }
 function render(path) {
-  if (path.startsWith("/merchant")) { if(path==="/merchant/settings") return merchantSettingsPage(); if(path==="/merchant"||path==="/merchant/orders") return merchantPage(); }\n  if (path==="/login") return loginPage();
+  if (path.startsWith("/merchant")) { if(path==="/merchant/settings") return merchantSettingsPage(); if(path==="/merchant"||path==="/merchant/orders") return merchantPage(); }
+  if (path==="/login") return loginPage();
   if (path==="/register") return registerPage();
   if (path.startsWith("/customer/store/")) return storePage();
   if (path==="/customer/cart") return cartPage();
@@ -277,7 +278,8 @@ async function afterRender(path,rerender,navigate) {
       ["/customer/orders","/customer/addresses","/customer/account"].includes(path)||path.startsWith("/customer/order/")) {
     await guard(path,navigate,rerender);
   }
-  if (path.startsWith("/merchant")) await loadMerchantData(rerender);\n  if (path.startsWith("/customer/store/")) await loadStore(decodeURIComponent(path.split("/").pop()),rerender);
+  if (path.startsWith("/merchant")) await loadMerchantData(rerender);
+  if (path.startsWith("/customer/store/")) await loadStore(decodeURIComponent(path.split("/").pop()),rerender);
   if (path==="/customer/cart"||path==="/customer/addresses") await loadAddresses(rerender);
   if (path==="/customer/orders") await loadOrders(rerender);
   if (path==="/customer/account") await loadProfile();
