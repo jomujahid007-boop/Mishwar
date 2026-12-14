@@ -6,8 +6,8 @@ const state = {
   cart: readJson(localStorage.getItem("mishwar-cart")) || { storeId: null, storeName: "", items: [] }, addresses: [], addressesLoaded: false, addressesAttempted: false,
   orders: [], ordersLoaded: false, ordersAttempted: false, order: null, orderId: "", orderLoading: false, orderLoaded: false,
   notice: "", busy: false, roleCheck: "", merchantStores: [], merchantOrders: [], merchantAttempted: false, paymentProfile: null,
-  courierProfile: null, courierOffers: [], courierEarnings: null, courierAttempted: false,
-  adminOverview: null, adminCouriers: [], adminReadyOrders: [], adminIncidents: [], adminPaymentProfiles: [], adminAlerts: [], adminAttempted: false,
+  courierProfile: null, courierOffers: [], courierEarnings: null, courierAttempted: false, courierDeviceStatus: "unknown",
+  adminOverview: null, adminCouriers: [], adminReadyOrders: [], adminIncidents: [], adminPaymentProfiles: [], adminAlerts: [], adminDeviceRequests: [], adminAttempted: false,
   mfaFactors: [], mfaEnroll: null, mfaFactorId: "", mfaChallengeId: "", mfaError: "", mfaAal: null, mfaLoaded: false
 };
 function readJson(value) { try { return value ? JSON.parse(value) : null; } catch { return null; } }
@@ -68,7 +68,7 @@ async function profile() {
 }
 function statusMessage(error) {
   const map={
-    BACKEND_NOT_CONFIGURED:"الخدمات الخلفية لم تُربط بعد.", AUTH_REQUIRED:"سجّل الدخول أولاً.", OWNER_MFA_REQUIRED:"يجب إكمال المصادقة الثنائية لمالك المنصة قبل تنفيذ هذا الإجراء.",
+    BACKEND_NOT_CONFIGURED:"الخدمات الخلفية لم تُربط بعد.", AUTH_REQUIRED:"سجّل الدخول أولاً.", OWNER_MFA_REQUIRED:"يجب إكمال المصادقة الثنائية لمالك المنصة قبل تنفيذ هذا الإجراء.", COURIER_DEVICE_CHANGE_PENDING:"هذا الجهاز غير معتمد. أرسل طلب تغيير الجهاز وانتظر موافقة الإدارة.",
     INVALID_SESSION:"انتهت جلسة الدخول. سجّل الدخول من جديد.", ACCOUNT_NOT_ACTIVE:"حسابك بانتظار اكتمال التحقق والموافقة.",
     STORE_NOT_AVAILABLE:"المنشأة غير متاحة حالياً.", STORE_PAYMENT_DETAILS_MISSING:"المنشأة لم تعتمد بيانات التحويل البنكي بعد.",
     ADDRESS_NOT_FOUND:"عنوان التوصيل غير موجود في حسابك.", PRODUCT_NOT_AVAILABLE:"أحد المنتجات لم يعد متاحاً.",
@@ -232,7 +232,8 @@ function courierPage() {
   return '<section class="panel flow-panel"><div class="eyebrow">MISHWAR · المندوب</div><h1>لوحة المندوب</h1>'+noticeHtml()+button("تحديث العروض","refresh-courier")+
     '<div class="line"><span>اعتماد الحساب</span><b>'+(p?.approval_status==="approved"?"معتمد":"بانتظار الاعتماد")+'</b></div>'+
     '<div class="line"><span>حالة الاتصال</span><b>'+(p?.is_online?"متصل":"غير متصل")+'</b></div>'+
-    '<div class="flow-actions">'+button(p?.is_online?"إيقاف استقبال الطلبات":"متاح لاستقبال الطلبات","courier-online",p?.approval_status!=="approved")+
+    '<div class="line"><span>الجهاز المعتمد</span><b>'+(state.courierDeviceStatus==="bound"?"مرتبط":state.courierDeviceStatus==="pending_approval"?"بانتظار موافقة الإدارة":"غير متحقق")+"</b></div>"+
+    '<div class="flow-actions">'+button(p?.is_online?"إيقاف استقبال الطلبات":"متاح لاستقبال الطلبات","courier-online",p?.approval_status!=="approved"||state.courierDeviceStatus!=="bound")+
     button("تحديث موقعي","courier-location",p?.approval_status!=="approved")+
     '<button class="btn" type="button" data-flow-action="courier-emergency">زر الطوارئ</button></div>'+
     '<div class="notice">زر الطوارئ يسجل بلاغاً لدى إدارة مشوار ويوقف استقبال عروض جديدة. لا يتصل بخدمات الطوارئ.</div>'+
@@ -303,7 +304,7 @@ function adminPage() {
     '<div class="stat-card"><span>المندوبون المتصلون</span><div class="stat-value">'+(x.online_couriers??"—")+'</div></div>'+
     '<div class="stat-card"><span>بلاغات مفتوحة</span><div class="stat-value">'+(x.open_incidents??"—")+'</div></div><div class="stat-card"><span>تنبيهات توزيع</span><div class="stat-value">'+(x.dispatch_alerts??"—")+'</div></div></div>'+
     '<div class="section-title"><h2>طوابير الإدارة</h2></div>'+
-    '<div class="flow-actions"><a class="btn nav-item" href="/admin/couriers">إدارة المندوبين</a><a class="btn nav-item" href="/admin/dispatch">توزيع الطلبات</a><a class="btn nav-item" href="/admin/incidents">بلاغات الطوارئ</a><a class="btn nav-item" href="/admin/alerts">تنبيهات التوزيع</a><a class="btn nav-item" href="/admin/payment-profiles">اعتماد الحسابات البنكية</a><a class="btn nav-item" href="/admin/security/mfa">أمان المالك</a></div></section>';
+    '<div class="flow-actions"><a class="btn nav-item" href="/admin/couriers">إدارة المندوبين</a><a class="btn nav-item" href="/admin/dispatch">توزيع الطلبات</a><a class="btn nav-item" href="/admin/incidents">بلاغات الطوارئ</a><a class="btn nav-item" href="/admin/alerts">تنبيهات التوزيع</a><a class="btn nav-item" href="/admin/device-requests">طلبات تغيير الأجهزة</a><a class="btn nav-item" href="/admin/payment-profiles">اعتماد الحسابات البنكية</a><a class="btn nav-item" href="/admin/security/mfa">أمان المالك</a></div></section>';
 }
 function adminCouriersPage() {
   const rows=state.adminCouriers.map(c=>{
@@ -327,6 +328,14 @@ function adminIncidentsPage() {
 function adminAlertsPage() {
   const rows=state.adminAlerts.map(x=>'<div class="line"><div><strong>طلب #'+esc(x.order_id)+'</strong><small>'+esc(x.message)+' · '+new Date(x.created_at).toLocaleString("ar")+'</small></div><span class="pill">مفتوح</span></div>').join("");
   return '<section class="panel flow-panel"><h1>تنبيهات التوزيع</h1>'+noticeHtml()+(rows||'<div class="empty-state">لا توجد تنبيهات توزيع مفتوحة.</div>')+'</section>';
+}
+function adminDeviceRequestsPage() {
+  const rows=state.adminDeviceRequests.map(x=>{
+    const cp=Array.isArray(x.courier_profiles)?x.courier_profiles[0]:x.courier_profiles;
+    const p=Array.isArray(cp?.profiles)?cp.profiles[0]:cp?.profiles;
+    return '<div class="line"><div><strong>'+esc(p?.display_name||x.courier_user_id)+'</strong><small>'+esc(p?.phone_e164||"")+' · '+new Date(x.requested_at).toLocaleString("ar")+'</small></div><button class="btn" type="button" data-flow-action="approve-device" data-courier-id="'+esc(x.courier_user_id)+'" data-request-id="'+esc(x.id)+'">اعتماد الجهاز الجديد</button></div>';
+  }).join("");
+  return '<section class="panel flow-panel"><h1>طلبات تغيير جهاز المندوب</h1>'+noticeHtml()+(rows||'<div class="empty-state">لا توجد طلبات تغيير جهاز معلقة.</div>')+'</section>';
 }
 function adminPaymentProfilesPage() {
   const rows=state.adminPaymentProfiles.map(p=>'<div class="line"><div><strong>'+esc((Array.isArray(p.stores)?p.stores[0]:p.stores)?.name||p.store_id)+'</strong><small>'+esc(p.bank_name)+' · '+esc(p.account_name)+' · '+esc(p.account_number)+'</small></div>'+
@@ -354,10 +363,19 @@ function startCourierLive(path,rerender) {
     try { const pos=await getPosition();await api("/courier/location",{method:"POST",body:pos}); } catch {}
   },15000);
 }
+async function courierDeviceHash() {
+  let id=localStorage.getItem("mishwar-courier-device-id");
+  if(!id){const bytes=new Uint8Array(24);crypto.getRandomValues(bytes);id=Array.from(bytes).map(x=>x.toString(16).padStart(2,"0")).join("");localStorage.setItem("mishwar-courier-device-id",id);}
+  const digest=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(id));
+  return Array.from(new Uint8Array(digest)).map(x=>x.toString(16).padStart(2,"0")).join("");
+}
 async function loadCourierData(rerender) {
   if(state.courierAttempted)return;
   state.courierAttempted=true;
   try {
+    const fingerprint_hash=await courierDeviceHash();
+    const device=await api("/courier/device/bind",{method:"POST",body:{fingerprint_hash}});
+    state.courierDeviceStatus=device.status||"unknown";
     const results=await Promise.all([api("/courier/profile"),api("/courier/offers"),api("/courier/earnings")]);
     state.courierProfile=results[0].courier; state.courierOffers=results[1].offers||[]; state.courierEarnings=results[2];
   } catch(e) { notice(statusMessage(e)); }
@@ -367,9 +385,9 @@ async function loadAdminData(rerender) {
   if(state.adminAttempted)return;
   state.adminAttempted=true;
   try {
-    const results=await Promise.all([api("/admin/overview"),api("/admin/couriers"),api("/admin/orders/ready"),api("/admin/incidents"),api("/admin/payment-profiles"),api("/admin/alerts")]);
+    const results=await Promise.all([api("/admin/overview"),api("/admin/couriers"),api("/admin/orders/ready"),api("/admin/incidents"),api("/admin/payment-profiles"),api("/admin/alerts"),api("/admin/device-requests")]);
     state.adminOverview=results[0];state.adminCouriers=results[1].couriers||[];state.adminReadyOrders=results[2].orders||[];
-    state.adminIncidents=results[3].incidents||[];state.adminPaymentProfiles=results[4].payment_profiles||[];state.adminAlerts=results[5].alerts||[];
+    state.adminIncidents=results[3].incidents||[];state.adminPaymentProfiles=results[4].payment_profiles||[];state.adminAlerts=results[5].alerts||[];state.adminDeviceRequests=results[6].requests||[];
   } catch(e) { notice(statusMessage(e)); }
   rerender();
 }
@@ -383,7 +401,7 @@ function render(path) {
   if (path.startsWith("/merchant")) { if(path==="/merchant/settings") return merchantSettingsPage(); if(path==="/merchant"||path==="/merchant/orders") return merchantPage(); }
   if (path.startsWith("/courier")) { if(path==="/courier/earnings") return courierEarningsPage(); if(path==="/courier/history") return courierHistoryPage(); if(path==="/courier"||path==="/courier/profile") return courierPage(); }
   if (path==="/admin/security/mfa") return mfaPage();
-  if (path.startsWith("/admin")) { if(path==="/admin/couriers") return adminCouriersPage(); if(path==="/admin/dispatch") return adminDispatchPage(); if(path==="/admin/incidents") return adminIncidentsPage(); if(path==="/admin/alerts") return adminAlertsPage(); if(path==="/admin/payment-profiles") return adminPaymentProfilesPage(); if(path==="/admin") return adminPage(); }
+  if (path.startsWith("/admin")) { if(path==="/admin/couriers") return adminCouriersPage(); if(path==="/admin/dispatch") return adminDispatchPage(); if(path==="/admin/incidents") return adminIncidentsPage(); if(path==="/admin/alerts") return adminAlertsPage(); if(path==="/admin/device-requests") return adminDeviceRequestsPage(); if(path==="/admin/payment-profiles") return adminPaymentProfilesPage(); if(path==="/admin") return adminPage(); }
   if (path==="/login") return loginPage();
   if (path==="/register") return registerPage();
   if (path.startsWith("/customer/store/")) return storePage();
@@ -615,6 +633,11 @@ async function click(event,navigate,rerender) {
     } catch(e){state.mfaError=e.message||"تعذر إرسال تحدي المصادقة.";}
     rerender(); return true;
   }
+  if(action==="approve-device") {
+    try { await api("/admin/couriers/"+encodeURIComponent(target.dataset.courierId)+"/approve-device",{method:"POST",body:{request_id:target.dataset.requestId}});notice("تم اعتماد الجهاز الجديد للمندوب.");state.adminAttempted=false; }
+    catch(e){notice(statusMessage(e));}
+    await loadAdminData(rerender);rerender();return true;
+  }
   if(action==="refresh-merchant"){state.merchantAttempted=false;await loadMerchantData(rerender);return true;}
   if(action==="refresh-courier"){state.courierAttempted=false;await loadCourierData(rerender);return true;}
   if(action==="refresh-admin"){state.adminAttempted=false;await loadAdminData(rerender);return true;}
@@ -628,6 +651,7 @@ async function click(event,navigate,rerender) {
     state.busy=true;
     try {
       const online=!(state.courierProfile?.is_online);
+      if(online&&state.courierDeviceStatus!=="bound")throw new Error("COURIER_DEVICE_CHANGE_PENDING");
       if(online){const pos=await getPosition();await api("/courier/location",{method:"POST",body:pos});}
       await api("/courier/availability",{method:"POST",body:{is_online:online}});
       state.courierAttempted=false; notice(online?"أصبحت متاحاً. سيُحدّث التطبيق موقعك كل 15 ثانية أثناء الاتصال.":"تم إيقاف استقبال الطلبات.");
