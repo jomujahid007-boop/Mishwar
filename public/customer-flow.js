@@ -5,7 +5,9 @@ const state = {
   store: null, products: [], storeSlug: "", storeLoading: false, storeLoaded: false,
   cart: readJson(localStorage.getItem("mishwar-cart")) || { storeId: null, storeName: "", items: [] }, addresses: [], addressesLoaded: false, addressesAttempted: false,
   orders: [], ordersLoaded: false, ordersAttempted: false, order: null, orderId: "", orderLoading: false, orderLoaded: false,
-  notice: "", busy: false, roleCheck: "", merchantStores: [], merchantOrders: [], merchantAttempted: false, paymentProfile: null
+  notice: "", busy: false, roleCheck: "", merchantStores: [], merchantOrders: [], merchantAttempted: false, paymentProfile: null,
+  courierProfile: null, courierOffers: [], courierEarnings: null, courierAttempted: false,
+  adminOverview: null, adminCouriers: [], adminReadyOrders: [], adminIncidents: [], adminPaymentProfiles: [], adminAttempted: false
 };
 function readJson(value) { try { return value ? JSON.parse(value) : null; } catch { return null; } }
 function uuid() { if (crypto.randomUUID) return crypto.randomUUID(); const b=new Uint8Array(16); crypto.getRandomValues(b); b[6]=(b[6]&15)|64; b[8]=(b[8]&63)|128; const h=Array.from(b,x=>x.toString(16).padStart(2,"0")).join(""); return h.slice(0,8)+"-"+h.slice(8,12)+"-"+h.slice(12,16)+"-"+h.slice(16,20)+"-"+h.slice(20); }
@@ -212,8 +214,110 @@ async function loadMerchantData(rerender) {
   } catch(e) { notice(statusMessage(e)); }
   rerender();
 }
+function courierPage() {
+  const p=state.courierProfile;
+  const offers=state.courierOffers.map(o=>{
+    const order=Array.isArray(o.orders)?o.orders[0]:o.orders;
+    const address=order?.delivery_address_snapshot||{};
+    return '<article class="panel"><div class="line"><strong>عرض توصيل #'+esc(order?.order_number||o.order_id)+'</strong><span class="pill">متاح</span></div>'+
+      '<div class="line"><span>المنشأة</span><b>'+esc(order?.store_name_snapshot||"—")+'</b></div>'+
+      '<div class="line"><span>العنوان</span><b>'+esc(address.address_text||"—")+'</b></div>'+
+      '<div class="line"><span>رسوم التوصيل</span><b>'+money(order?.delivery_fee_sdg)+'</b></div>'+
+      '<div class="line"><span>المسافة</span><b>'+esc(order?.distance_km||"—")+' كم</b></div>'+
+      '<small>ينتهي العرض: '+new Date(o.expires_at).toLocaleTimeString("ar")+'</small>'+
+      '<div class="flow-actions"><button class="btn" type="button" data-flow-action="offer-accept" data-offer-id="'+esc(o.id)+'">قبول التوصيل</button> <button class="btn" type="button" data-flow-action="offer-decline" data-offer-id="'+esc(o.id)+'">رفض</button></div></article>';
+  }).join("");
+  return '<section class="panel flow-panel"><div class="eyebrow">MISHWAR · المندوب</div><h1>لوحة المندوب</h1>'+noticeHtml()+
+    '<div class="line"><span>اعتماد الحساب</span><b>'+(p?.approval_status==="approved"?"معتمد":"بانتظار الاعتماد")+'</b></div>'+
+    '<div class="line"><span>حالة الاتصال</span><b>'+(p?.is_online?"متصل":"غير متصل")+'</b></div>'+
+    '<div class="flow-actions">'+button(p?.is_online?"إيقاف استقبال الطلبات":"متاح لاستقبال الطلبات","courier-online",p?.approval_status!=="approved")+
+    button("تحديث موقعي","courier-location",p?.approval_status!=="approved")+
+    '<button class="btn" type="button" data-flow-action="courier-emergency">زر الطوارئ</button></div>'+
+    '<div class="notice">زر الطوارئ يسجل بلاغاً لدى إدارة مشوار ويوقف استقبال عروض جديدة. لا يتصل بخدمات الطوارئ.</div>'+
+    '<div class="section-title"><h2>عروض التوصيل</h2><small>'+state.courierOffers.length+' عرض</small></div>'+
+    (offers||'<div class="empty-state">لا توجد عروض توصيل حالياً.</div>')+'</section>';
+}
+function courierEarningsPage() {
+  const e=state.courierEarnings||{};
+  return '<section class="panel flow-panel"><h1>الأرباح والمستحقات</h1>'+noticeHtml()+
+    '<div class="cards">'+
+    '<div class="stat-card"><span>إجمالي المستحق</span><div class="stat-value">'+money(e.earned_sdg)+'</div></div>'+
+    '<div class="stat-card"><span>المدفوع</span><div class="stat-value">'+money(e.paid_sdg)+'</div></div>'+
+    '<div class="stat-card"><span>المتبقي</span><div class="stat-value">'+money(e.unpaid_sdg)+'</div></div></div>'+
+    '<p class="sub">المستحق يشمل حصة المندوب من رسوم التوصيل والإكراميات للطلبات المكتملة.</p></section>';
+}
+function courierHistoryPage() {
+  const rows=(state.courierEarnings?.orders||[]).map(o=>'<div class="line"><span>طلب #'+esc(o.order_number)+'</span><b>'+money(Number(o.courier_share_sdg||0)+Number(o.tip_sdg||0))+'</b></div>').join("");
+  return '<section class="panel flow-panel"><h1>سجل التوصيل</h1>'+noticeHtml()+(rows||'<div class="empty-state">لا توجد توصيلات مكتملة بعد.</div>')+'</section>';
+}
+function adminPage() {
+  const x=state.adminOverview||{};
+  return '<section class="panel flow-panel"><div class="eyebrow">MISHWAR · الإدارة</div><h1>مركز التحكم</h1>'+noticeHtml()+
+    '<div class="cards"><div class="stat-card"><span>الطلبات</span><div class="stat-value">'+(x.orders??"—")+'</div></div>'+
+    '<div class="stat-card"><span>المنشآت</span><div class="stat-value">'+(x.stores??"—")+'</div></div>'+
+    '<div class="stat-card"><span>المندوبون المتصلون</span><div class="stat-value">'+(x.online_couriers??"—")+'</div></div>'+
+    '<div class="stat-card"><span>بلاغات مفتوحة</span><div class="stat-value">'+(x.open_incidents??"—")+'</div></div></div>'+
+    '<div class="section-title"><h2>طوابير الإدارة</h2></div>'+
+    '<div class="flow-actions"><a class="btn nav-item" href="/admin/couriers">إدارة المندوبين</a><a class="btn nav-item" href="/admin/dispatch">توزيع الطلبات</a><a class="btn nav-item" href="/admin/incidents">بلاغات الطوارئ</a><a class="btn nav-item" href="/admin/payment-profiles">اعتماد الحسابات البنكية</a></div></section>';
+}
+function adminCouriersPage() {
+  const rows=state.adminCouriers.map(c=>{
+    const p=Array.isArray(c.profiles)?c.profiles[0]:c.profiles;
+    return '<div class="line"><div><strong>'+esc(p?.display_name||c.user_id)+'</strong><small>'+esc(p?.phone_e164||"")+' · '+esc(c.vehicle_type)+' · '+esc(c.vehicle_plate)+'</small></div><span class="pill">'+(c.is_online?"متصل":"غير متصل")+'</span></div>';
+  }).join("");
+  return '<section class="panel flow-panel"><h1>المندوبون</h1>'+noticeHtml()+(rows||'<div class="empty-state">لا يوجد مندوبون معتمدون.</div>')+'</section>';
+}
+function adminDispatchPage() {
+  const couriers=state.adminCouriers.filter(c=>c.is_online&&c.approval_status==="approved");
+  const rows=state.adminReadyOrders.map(o=>{
+    const options=couriers.map(c=>'<option value="'+esc(c.user_id)+'">'+esc((Array.isArray(c.profiles)?c.profiles[0]:c.profiles)?.display_name||c.user_id)+'</option>').join("");
+    return '<article class="panel"><div class="line"><strong>طلب #'+esc(o.order_number)+'</strong><span class="pill">جاهز</span></div>'+
+      '<div class="line"><span>المنشأة</span><b>'+esc(o.store_name_snapshot)+'</b></div>'+
+      '<div class="line"><span>عنوان التسليم</span><b>'+esc(o.delivery_address_snapshot?.address_text||"")+'</b></div>'+
+      '<div class="line"><span>رسوم التوصيل</span><b>'+money(o.delivery_fee_sdg)+'</b></div>'+
+      '<label class="flow-field"><span>المندوب المتاح</span><select data-courier-for-order="'+esc(o.id)+'"><option value="">اختر مندوباً</option>'+options+'</select></label>'+
+      '<button class="btn" type="button" data-flow-action="dispatch-order" data-order-id="'+esc(o.id)+'" '+(!couriers.length?"disabled":"")+'>إرسال عرض التوصيل</button></article>';
+  }).join("");
+  return '<section class="panel flow-panel"><h1>توزيع الطلبات الجاهزة</h1>'+noticeHtml()+(rows||'<div class="empty-state">لا توجد طلبات جاهزة تنتظر مندوباً.</div>')+'</section>';
+}
+function adminIncidentsPage() {
+  const rows=state.adminIncidents.map(x=>'<div class="line"><div><strong>'+esc((Array.isArray(x.profiles)?x.profiles[0]:x.profiles)?.display_name||x.user_id)+'</strong><small>'+esc(x.reason)+' · '+new Date(x.created_at).toLocaleString("ar")+'</small></div><span class="pill">مفتوح</span></div>').join("");
+  return '<section class="panel flow-panel"><h1>بلاغات الطوارئ</h1>'+noticeHtml()+(rows||'<div class="empty-state">لا توجد بلاغات مفتوحة.</div>')+'</section>';
+}
+function adminPaymentProfilesPage() {
+  const rows=state.adminPaymentProfiles.map(p=>'<div class="line"><div><strong>'+esc((Array.isArray(p.stores)?p.stores[0]:p.stores)?.name||p.store_id)+'</strong><small>'+esc(p.bank_name)+' · '+esc(p.account_name)+' · '+esc(p.account_number)+'</small></div>'+
+    '<button class="btn" type="button" data-flow-action="verify-payment-profile" data-store-id="'+esc(p.store_id)+'">اعتماد الحساب</button></div>').join("");
+  return '<section class="panel flow-panel"><h1>اعتماد الحسابات البنكية</h1>'+noticeHtml()+(rows||'<div class="empty-state">لا توجد حسابات بانتظار الاعتماد.</div>')+'</section>';
+}
+async function loadCourierData(rerender) {
+  if(state.courierAttempted)return;
+  state.courierAttempted=true;
+  try {
+    const results=await Promise.all([api("/courier/profile"),api("/courier/offers"),api("/courier/earnings")]);
+    state.courierProfile=results[0].courier; state.courierOffers=results[1].offers||[]; state.courierEarnings=results[2];
+  } catch(e) { notice(statusMessage(e)); }
+  rerender();
+}
+async function loadAdminData(rerender) {
+  if(state.adminAttempted)return;
+  state.adminAttempted=true;
+  try {
+    const results=await Promise.all([api("/admin/overview"),api("/admin/couriers"),api("/admin/orders/ready"),api("/admin/incidents"),api("/admin/payment-profiles")]);
+    state.adminOverview=results[0];state.adminCouriers=results[1].couriers||[];state.adminReadyOrders=results[2].orders||[];
+    state.adminIncidents=results[3].incidents||[];state.adminPaymentProfiles=results[4].payment_profiles||[];
+  } catch(e) { notice(statusMessage(e)); }
+  rerender();
+}
+function getPosition() {
+  return new Promise((resolve,reject)=>{
+    if(!navigator.geolocation)return reject(new Error("LOCATION_UNAVAILABLE"));
+    navigator.geolocation.getCurrentPosition(pos=>resolve({latitude:pos.coords.latitude,longitude:pos.coords.longitude,accuracy_m:pos.coords.accuracy}),reject,{enableHighAccuracy:true,timeout:12000,maximumAge:15000});
+  });
+}
 function render(path) {
   if (path.startsWith("/merchant")) { if(path==="/merchant/settings") return merchantSettingsPage(); if(path==="/merchant"||path==="/merchant/orders") return merchantPage(); }
+  if (path.startsWith("/courier")) { if(path==="/courier/earnings") return courierEarningsPage(); if(path==="/courier/history") return courierHistoryPage(); if(path==="/courier"||path==="/courier/profile") return courierPage(); }
+  if (path.startsWith("/admin")) { if(path==="/admin/couriers") return adminCouriersPage(); if(path==="/admin/dispatch") return adminDispatchPage(); if(path==="/admin/incidents") return adminIncidentsPage(); if(path==="/admin/payment-profiles") return adminPaymentProfilesPage(); if(path==="/admin") return adminPage(); }
   if (path==="/login") return loginPage();
   if (path==="/register") return registerPage();
   if (path.startsWith("/customer/store/")) return storePage();
@@ -279,6 +383,8 @@ async function afterRender(path,rerender,navigate) {
     await guard(path,navigate,rerender);
   }
   if (path.startsWith("/merchant")) await loadMerchantData(rerender);
+  if (path.startsWith("/courier")) await loadCourierData(rerender);
+  if (path.startsWith("/admin")) await loadAdminData(rerender);
   if (path.startsWith("/customer/store/")) await loadStore(decodeURIComponent(path.split("/").pop()),rerender);
   if (path==="/customer/cart"||path==="/customer/addresses") await loadAddresses(rerender);
   if (path==="/customer/orders") await loadOrders(rerender);
@@ -395,6 +501,41 @@ async function click(event,navigate,rerender) {
     try { if(state.session) await fetch(base()+"/auth/v1/logout",{method:"POST",headers:headers()}); } catch {}
     clearSession(); state.addresses=[];state.addressesLoaded=false;state.addressesAttempted=false;state.orders=[];state.ordersLoaded=false;state.ordersAttempted=false;
     notice("تم تسجيل الخروج."); navigate("/customer"); return true;
+  }
+  if (action==="offer-accept"||action==="offer-decline") {
+    state.busy=true;
+    try { await api("/courier/offers/"+encodeURIComponent(target.dataset.offerId)+"/respond",{method:"POST",body:{decision:action==="offer-accept"?"accepted":"declined"}}); notice(action==="offer-accept"?"تم قبول العرض.":"تم رفض العرض."); state.courierAttempted=false; }
+    catch(e){notice(statusMessage(e));}
+    state.busy=false; await loadCourierData(rerender); rerender(); return true;
+  }
+  if(action==="courier-online") {
+    state.busy=true;
+    try { const online=!(state.courierProfile?.is_online); await api("/courier/availability",{method:"POST",body:{is_online:online}}); state.courierAttempted=false; notice(online?"أصبحت متاحاً لاستقبال الطلبات.":"تم إيقاف استقبال الطلبات."); }
+    catch(e){notice(statusMessage(e));}
+    state.busy=false; await loadCourierData(rerender); rerender(); return true;
+  }
+  if(action==="courier-location") {
+    try { const pos=await getPosition(); await api("/courier/location",{method:"POST",body:pos}); notice("تم تحديث موقعك."); }
+    catch(e){notice("تعذر تحديث الموقع. تحقق من إذن الموقع وحاول مرة أخرى.");}
+    rerender(); return true;
+  }
+  if(action==="courier-emergency") {
+    let pos={}; try { pos=await getPosition(); } catch {}
+    try { await api("/courier/emergency",{method:"POST",body:{reason:"بلاغ طوارئ من تطبيق المندوب",latitude:pos.latitude,longitude:pos.longitude}}); notice("تم تسجيل البلاغ لدى إدارة مشوار وإيقاف استقبال عروض جديدة."); state.courierAttempted=false; }
+    catch(e){notice(statusMessage(e));}
+    await loadCourierData(rerender); rerender(); return true;
+  }
+  if(action==="dispatch-order") {
+    const select=document.querySelector('[data-courier-for-order="'+target.dataset.orderId+'"]');
+    if(!select?.value){notice("اختر المندوب أولاً.");rerender();return true;}
+    try { await api("/admin/orders/"+encodeURIComponent(target.dataset.orderId)+"/dispatch",{method:"POST",body:{courier_user_id:select.value}}); notice("تم إرسال عرض التوصيل لمدة 90 ثانية."); state.adminAttempted=false; }
+    catch(e){notice(statusMessage(e));}
+    await loadAdminData(rerender); rerender(); return true;
+  }
+  if(action==="verify-payment-profile") {
+    try { await api("/admin/stores/"+encodeURIComponent(target.dataset.storeId)+"/verify-payment-profile",{method:"POST",body:{}}); notice("تم اعتماد بيانات التحويل البنكي."); state.adminAttempted=false; }
+    catch(e){notice(statusMessage(e));}
+    await loadAdminData(rerender); rerender(); return true;
   }
   if (action==="verify-payment"||action==="reject-payment") {
     state.busy=true;
