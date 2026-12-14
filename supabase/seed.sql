@@ -5,10 +5,13 @@ insert into public.cities(name_ar,name_en,slug,map_center_lat,map_center_lng) va
  ('بحري','Bahri','bahri',15.6394,32.5341)
 on conflict(slug) do nothing;
 
-insert into public.categories(vertical,name_ar,name_en,sort_order) values
+insert into public.categories(vertical,name_ar,name_en,sort_order)
+select v.vertical,v.name_ar,v.name_en,v.sort_order from (values
  ('restaurant','مطاعم','Restaurants',1),
  ('pharmacy','صيدليات','Pharmacies',2),
- ('supermarket','سوبرماركت','Supermarkets',3);
+ ('supermarket','سوبرماركت','Supermarkets',3)
+) as v(vertical,name_ar,name_en,sort_order)
+where not exists(select 1 from public.categories c where c.store_id is null and c.vertical=v.vertical and c.name_ar=v.name_ar);
 
 insert into public.stores(city_id,vertical,name,slug,description,status,is_open,is_demo,minimum_order_sdg)
 select c.id,v.vertical,v.name,v.slug,v.description,'approved',true,true,0

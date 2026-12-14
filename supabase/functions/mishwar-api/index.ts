@@ -33,6 +33,12 @@ Deno.serve(async (request: Request) => {
     return reply(200, { status: "ok", database: "connected" });
   }
 
+  if (route.endsWith("/catalog/cities")) {
+    const { data, error } = await client.from("cities").select("id,name_ar,name_en,slug").eq("is_active", true).order("name_ar");
+    if (error) return reply(503, { error: "CITIES_UNAVAILABLE" });
+    return reply(200, { cities: data ?? [] });
+  }
+
   if (route.endsWith("/catalog/stores")) {
     const params = new URL(request.url).searchParams;
     let query = client.from("stores")
