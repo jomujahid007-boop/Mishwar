@@ -1273,6 +1273,33 @@ as $mishwar$ select private.verify_order_handover(p_order_id,p_code); $mishwar$;
 revoke all on function public.verify_order_handover(uuid,text) from public,anon;
 grant execute on function public.verify_order_handover(uuid,text) to authenticated;
 
+-- Private receipt bucket. Object names are user_id/order_id/filename.
+insert into storage.buckets(id,name,public,file_size_limit,allowed_mime_types)
+values('mishwar-private','mishwar-private',false,5242880,array['image/jpeg','image/png','image/webp','application/pdf'])
+on conflict(id) do update set public=false,file_size_limit=excluded.file_size_limit,allowed_mime_types=excluded.allowed_mime_types;
+grant usage on schema storage to authenticated;
+grant select,insert,delete on storage.objects to authenticated;
+grant select on storage.buckets to authenticated;
+create policy mishwar_receipt_upload on storage.objects for insert to authenticated
+with check(bucket_id='mishwar-private'
+  and (storage.foldername(name))[1]=auth.uid()::text
+  and exists(select 1 from public.orders o where o.id=((storage.foldername(name))[2])::uuid
+    and o.customer_user_id=auth.uid() and o.status='PLACED'));
+create policy mishwar_receipt_customer_read on storage.objects for select to authenticated
+using(bucket_id='mishwar-private' and exists(select 1 from public.receipts r
+  where r.private_path=name and r.uploaded_by=auth.uid()));
+create policy mishwar_receipt_merchant_read on storage.objects for select to authenticated
+using(bucket_id='mishwar-private' and exists(select 1 from public.receipts r
+  join public.orders o on o.id=r.order_id join public.stores s on s.id=o.store_id
+  where r.private_path=name and (s.owner_user_id=auth.uid()
+    or (public.current_app_role()='staff' and exists(select 1 from public.staff_permissions p
+      where p.staff_user_id=auth.uid() and p.area in ('finance','orders') and p.can_manage=true)))));
+create policy mishwar_receipt_owner_read on storage.objects for select to authenticated
+using(bucket_id='mishwar-private' and public.current_app_role()='owner');
+create policy mishwar_receipt_customer_delete_unregistered on storage.objects for delete to authenticated
+using(bucket_id='mishwar-private' and (storage.foldername(name))[1]=auth.uid()::text
+  and not exists(select 1 from public.receipts r where r.private_path=name));
+
 -- RLS on every public table. New Supabase projects may not expose tables by default;
 -- explicit grants below are intentional and paired with policies.
 do $$

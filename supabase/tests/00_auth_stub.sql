@@ -48,5 +48,7 @@ language sql immutable as $fn$
     then (string_to_array(name,'/'))[1:array_length(string_to_array(name,'/'),1)-1]
     else array[]::text[] end;
 $fn$;
+alter table storage.objects enable row level security;
+grant select,insert,delete on storage.objects to authenticated;
 grant usage on schema storage to anon,authenticated;
 grant execute on function storage.foldername(text) to anon,authenticated;
