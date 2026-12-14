@@ -1304,13 +1304,38 @@ create policy mishwar_receipt_customer_read on storage.objects for select to aut
 using(bucket_id='mishwar-private' and exists(select 1 from public.receipts r
   where r.private_path=name and r.uploaded_by=auth.uid()));
 create policy mishwar_receipt_merchant_read on storage.objects for select to authenticated
-using(bucket_id='mishwar-private' and exists(select 1 from public.receipts r
-  join public.orders o on o.id=r.order_id join public.stores s on s.id=o.store_id
-  where r.private_path=name and (s.owner_user_id=auth.uid()
-    or (public.current_app_role()='staff' and exists(select 1 from public.staff_permissions p
-      where p.staff_user_id=auth.uid() and p.area in ('finance','orders') and p.can_manage=true
-      and (not exists(select 1 from public.staff_cities sc where sc.staff_user_id=auth.uid())
-        or exists(select 1 from public.staff_cities sc where sc.staff_user_id=auth.uid() and sc.city_id=o.city_id))))));
+using (
+  bucket_id='mishwar-private'
+  and (
+    exists (
+      select 1 from public.receipts r
+      join public.orders o on o.id=r.order_id
+      join public.stores st on st.id=o.store_id
+      where r.private_path=name and st.owner_user_id=auth.uid()
+    )
+    or (
+      public.current_app_role()='staff'
+      and exists (
+        select 1 from public.staff_permissions p
+        where p.staff_user_id=auth.uid()
+          and p.area in ('finance','orders')
+          and p.can_manage=true
+      )
+      and exists (
+        select 1 from public.receipts r
+        join public.orders o on o.id=r.order_id
+        where r.private_path=name
+          and (
+            not exists (select 1 from public.staff_cities sc where sc.staff_user_id=auth.uid())
+            or exists (
+              select 1 from public.staff_cities sc
+              where sc.staff_user_id=auth.uid() and sc.city_id=o.city_id
+            )
+          )
+      )
+    )
+  )
+);
 create policy mishwar_receipt_owner_read on storage.objects for select to authenticated
 using(bucket_id='mishwar-private' and public.current_app_role()='owner');
 create policy mishwar_receipt_customer_delete_unregistered on storage.objects for delete to authenticated
