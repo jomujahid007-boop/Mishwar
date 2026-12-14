@@ -168,9 +168,12 @@ function merchantPage() {
   const store=state.merchantStores[0];
   const orders=state.merchantOrders.map(o=>{
     const items=(o.order_items||[]).map(x=>'<div class="line"><span>'+esc(x.product_name_snapshot)+' × '+x.quantity+'</span><b>'+money(x.line_total_sdg)+'</b></div>').join("");
-    const receipts=(o.receipts||[]).map(r=>'<div class="line"><div><strong>'+esc(r.transaction_reference)+'</strong><small>'+money(r.amount_sdg)+' · '+esc(r.verification_status)+'</small>'+(r.preview_url?'<a href="'+esc(r.preview_url)+'" target="_blank" rel="noopener noreferrer">عرض الإيصال</a>':"")+'</div>'+
-      (r.verification_status==="pending"?'<div>'+button("اعتماد الدفع","verify-payment").replace('data-flow-action="verify-payment"','data-flow-action="verify-payment" data-order-id="'+esc(o.id)+'" data-receipt-id="'+esc(r.id)+'"')+
-      button("رفض","reject-payment").replace('data-flow-action="reject-payment"','data-flow-action="reject-payment" data-order-id="'+esc(o.id)+'" data-receipt-id="'+esc(r.id)+'')+'</div>':"")+'</div>').join("");
+    const receipts=(o.receipts||[]).map(r=>{
+      const actions=r.verification_status==="pending"
+        ? '<div><button class="btn" type="button" data-flow-action="verify-payment" data-order-id="'+esc(o.id)+'" data-receipt-id="'+esc(r.id)+'">اعتماد الدفع</button> <button class="btn" type="button" data-flow-action="reject-payment" data-order-id="'+esc(o.id)+'" data-receipt-id="'+esc(r.id)+'">رفض الإيصال</button></div>'
+        : "";
+      return '<div class="line"><div><strong>'+esc(r.transaction_reference)+'</strong><small>'+money(r.amount_sdg)+' · '+esc(r.verification_status)+'</small>'+(r.preview_url?'<a href="'+esc(r.preview_url)+'" target="_blank" rel="noopener noreferrer">عرض الإيصال</a>':"")+'</div>'+actions+'</div>';
+    }).join("");
     let transition="";
     if(o.status==="PLACED"&&o.payment_status==="verified")transition=button("قبول الطلب","order-accept").replace('data-flow-action="order-accept"','data-flow-action="order-accept" data-order-id="'+esc(o.id)+'"');
     else if(o.status==="ACCEPTED")transition=button("بدء التحضير","order-prepare").replace('data-flow-action="order-prepare"','data-flow-action="order-prepare" data-order-id="'+esc(o.id)+'"');
