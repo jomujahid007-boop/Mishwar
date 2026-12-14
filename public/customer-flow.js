@@ -2,9 +2,9 @@ const sessionKey = "mishwar-session";
 const lastOrderKey = "mishwar-last-order";
 const state = {
   session: readJson(localStorage.getItem(sessionKey)), profile: null, profilePromise: null,
-  store: null, products: [], storeSlug: "", storeLoading: false,
-  cart: { storeId: null, storeName: "", items: [] }, addresses: [], addressesLoaded: false,
-  orders: [], ordersLoaded: false, order: null, orderId: "", orderLoading: false,
+  store: null, products: [], storeSlug: "", storeLoading: false, storeLoaded: false,
+  cart: readJson(localStorage.getItem("mishwar-cart")) || { storeId: null, storeName: "", items: [] }, addresses: [], addressesLoaded: false, addressesAttempted: false,
+  orders: [], ordersLoaded: false, ordersAttempted: false, order: null, orderId: "", orderLoading: false, orderLoaded: false,
   notice: "", busy: false, roleCheck: ""
 };
 function readJson(value) { try { return value ? JSON.parse(value) : null; } catch { return null; } }
@@ -176,8 +176,8 @@ function render(path) {
 }
 async function loadProfile() { try { await profile(); } catch { clearSession(); } }
 async function loadStore(slug,rerender) {
-  if (state.storeLoading || state.storeSlug===slug && state.store) return;
-  state.storeLoading=true; state.storeSlug=slug; state.store=null; state.products=[]; rerender();
+  if (state.storeLoading || state.storeSlug===slug && state.storeLoaded) return;
+  state.storeLoading=true; state.storeLoaded=false; state.storeSlug=slug; state.store=null; state.products=[]; rerender();
   try {
     const catalog=await api("/catalog/stores");
     const found=(catalog.stores||[]).find(s=>s.slug===slug);
@@ -185,26 +185,28 @@ async function loadStore(slug,rerender) {
     const result=await Promise.all([api("/catalog/stores/"+encodeURIComponent(found.id)),api("/catalog/stores/"+encodeURIComponent(found.id)+"/products")]);
     state.store=result[0].store; state.products=result[1].products||[];
   } catch(e) { notice(statusMessage(e)); }
-  state.storeLoading=false; rerender();
+  state.storeLoading=false; state.storeLoaded=true; rerender();
 }
 async function loadAddresses(rerender) {
-  if (!state.session || state.addressesLoaded) return;
+  if (!state.session || state.addressesAttempted) return;
+  state.addressesAttempted=true;
   try { state.addresses=(await api("/addresses")).addresses||[]; state.addressesLoaded=true; }
   catch(e) { notice(statusMessage(e)); }
   rerender();
 }
 async function loadOrders(rerender) {
-  if (!state.session || state.ordersLoaded) return;
+  if (!state.session || state.ordersAttempted) return;
+  state.ordersAttempted=true;
   try { state.orders=(await api("/orders")).orders||[]; state.ordersLoaded=true; }
   catch(e) { notice(statusMessage(e)); }
   rerender();
 }
 async function loadOrder(id,rerender) {
-  if (state.orderLoading || state.orderId===id && state.order) return;
-  state.orderLoading=true; state.orderId=id; state.order=null; rerender();
+  if (state.orderLoading || state.orderId===id && state.orderLoaded) return;
+  state.orderLoading=true; state.orderLoaded=false; state.orderId=id; state.order=null; rerender();
   try { state.order=(await api("/orders/"+encodeURIComponent(id))).order; }
   catch(e) { notice(statusMessage(e)); }
-  state.orderLoading=false; rerender();
+  state.orderLoading=false; state.orderLoaded=true; rerender();
 }
 async function guard(path,navigate,rerender) {
   const rolePath=path.startsWith("/admin")?"admin":path.startsWith("/merchant")?"merchant":path.startsWith("/courier")?"courier":null;
@@ -293,13 +295,13 @@ async function click(event,navigate,rerender) {
     state.cart.storeId=state.store.id; state.cart.storeName=state.store.name;
     const existing=state.cart.items.find(x=>x.id===product.id);
     if (existing) existing.quantity++; else state.cart.items.push({...product,quantity:1});
-    notice("تمت إضافة المنتج إلى السلة."); rerender(); return true;
+    localStorage.setItem("mishwar-cart",JSON.stringify(state.cart)); notice("تمت إضافة المنتج إلى السلة."); rerender(); return true;
   }
   if (action==="qty-plus"||action==="qty-minus") {
     const item=state.cart.items.find(x=>x.id===target.dataset.productId);
     if (item) { item.quantity += action==="qty-plus"?1:-1; if(item.quantity<=0)state.cart.items=state.cart.items.filter(x=>x.id!==item.id); }
     if (!state.cart.items.length) state.cart={storeId:null,storeName:"",items:[]};
-    rerender(); return true;
+    localStorage.setItem("mishwar-cart",JSON.stringify(state.cart)); rerender(); return true;
   }
   if (action==="open-cart") { navigate("/customer/cart"); return true; }
   if (action==="checkout") {
@@ -311,7 +313,8 @@ async function click(event,navigate,rerender) {
       const addressId=document.querySelector("#flow-address")?.value;
       if (!addressId) throw new Error("ADDRESS_NOT_FOUND");
       const tip=Number(document.querySelector("#flow-tip")?.value||0);
-      const key=crypto.randomUUID();
+      const key=localStorage.getItem("mishwar-checkout-key")||crypto.randomUUID();
+      localStorage.setItem("mishwar-checkout-key",key);
       const result=await api("/orders",{method:"POST",body:{
         store_id:state.cart.storeId,address_id:addressId,
         items:state.cart.items.map(x=>({product_id:x.id,quantity:x.quantity})),
@@ -319,17 +322,18 @@ async function click(event,navigate,rerender) {
       }});
       const order=result.order;
       localStorage.setItem(lastOrderKey,JSON.stringify(order));
-      state.cart={storeId:null,storeName:"",items:[]};
+      localStorage.removeItem("mishwar-checkout-key");
+      state.cart={storeId:null,storeName:"",items:[]}; localStorage.removeItem("mishwar-cart");
       state.ordersLoaded=false; navigate("/customer/order/"+encodeURIComponent(order.order_id));
     } catch(e) { notice(statusMessage(e)); state.busy=false; rerender(); }
     return true;
   }
   if (action==="logout") {
     try { if(state.session) await fetch(base()+"/auth/v1/logout",{method:"POST",headers:headers()}); } catch {}
-    clearSession(); state.addresses=[];state.addressesLoaded=false;state.orders=[];state.ordersLoaded=false;
+    clearSession(); state.addresses=[];state.addressesLoaded=false;state.addressesAttempted=false;state.orders=[];state.ordersLoaded=false;state.ordersAttempted=false;
     notice("تم تسجيل الخروج."); navigate("/customer"); return true;
   }
-  if (action==="reload-store") { state.store=null;state.storeSlug="";state.storeLoading=false;afterRender(location.pathname,rerender,navigate); return true; }
+  if (action==="reload-store") { state.store=null;state.storeSlug="";state.storeLoading=false;state.storeLoaded=false;afterRender(location.pathname,rerender,navigate); return true; }
   return false;
 }
 export const MishwarFlow={render,afterRender,handleSubmit:submit,handleClick:click};
