@@ -172,6 +172,15 @@ Deno.serve(async (request: Request) => {
       return reply(200, { orders });
     }
 
+    if (request.method === "GET" && route.endsWith("/courier/profile")) {
+      const user = await requireUser(client, request);
+      const { data, error } = await client.from("courier_profiles")
+        .select("user_id,vehicle_type,vehicle_plate,approval_status,is_online,last_location_at,payout_method,payout_account_name")
+        .eq("user_id", user.id).maybeSingle();
+      if (error) return reply(503,{error:"COURIER_PROFILE_UNAVAILABLE"});
+      return reply(200,{courier:data});
+    }
+
     if (request.method === "GET" && route.endsWith("/courier/offers")) {
       const user = await requireUser(client, request);
       const { data, error } = await client.from("offers")
@@ -278,6 +287,15 @@ Deno.serve(async (request: Request) => {
         .eq("status","READY").is("courier_user_id",null).order("created_at",{ascending:true}).limit(100);
       if (error) return reply(503,{error:"READY_ORDERS_UNAVAILABLE"});
       return reply(200,{orders:data||[]});
+    }
+
+    if (request.method === "GET" && route.endsWith("/admin/payment-profiles")) {
+      await requireUser(client, request);
+      const { data, error } = await client.from("store_payment_profiles")
+        .select("store_id,bank_name,account_name,account_number,transfer_instructions,is_verified,updated_at,stores!inner(name,slug,status)")
+        .eq("is_verified",false).order("updated_at",{ascending:true});
+      if (error) return reply(503,{error:"PAYMENT_PROFILES_UNAVAILABLE"});
+      return reply(200,{payment_profiles:data||[]});
     }
 
     if (request.method === "GET" && route.endsWith("/admin/incidents")) {

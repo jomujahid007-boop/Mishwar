@@ -19,12 +19,13 @@ Protected routes require `Authorization: Bearer <Supabase access token>`. The pu
 - `POST /admin/stores/:id/verify-payment-profile` — owner-only approval of merchant payment details.
 - `GET /merchant/stores` — stores owned by the authenticated merchant.
 - `GET /merchant/orders` — orders for owned stores, with short-lived signed receipt previews.
+- `GET /courier/profile` — approved courier profile and availability.
 - `GET /courier/offers` — unexpired offers assigned to the current courier, with a delivery-address snapshot.
 - `POST /courier/offers/:id/respond` — accept or decline a time-limited dispatch offer.
 - `POST /courier/availability` — go online/offline after approval.
 - `GET /courier/earnings` — delivered-order earnings, tips and recorded payouts.
 - `POST /courier/emergency` — records an incident, pauses new offers by setting the courier offline, and alerts the Mishwar admin queue; it does not call emergency services.
-- `GET /admin/overview`, `/admin/couriers`, `/admin/orders/ready`, `/admin/incidents` — owner/admin operational queues.
+- `GET /admin/overview`, `/admin/couriers`, `/admin/orders/ready`, `/admin/incidents`, `/admin/payment-profiles` — owner/admin operational queues and payment-profile approvals.
 - `POST /admin/orders/:id/dispatch` — create a 90-second offer for an approved online courier.
 - `POST /courier/location` — append a GPS point for an approved courier.
 - `GET /orders/:id` — order details visible to its customer, merchant, assigned courier or owner.
