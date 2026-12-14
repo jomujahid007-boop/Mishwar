@@ -30,6 +30,10 @@ jobs:
       - run: node --check public/app.js
       - run: node --check public/customer-flow.js
       - run: node --check scripts/write-runtime-config.mjs
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+      - run: deno check supabase/functions/mishwar-api/index.ts
       - run: npm test
       - run: npm run build
       - name: Install PostgreSQL client
