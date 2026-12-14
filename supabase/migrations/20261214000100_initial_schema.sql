@@ -1258,7 +1258,7 @@ do $$
 declare t text;
 begin
   foreach t in array array[
-    'profiles','owner_auth','staff_permissions','staff_cities','staff_desks','cities','stores','store_hours','store_payment_profiles',
+    'profiles','owner_auth','staff_permissions','staff_cities','staff_desks','cities','stores','store_hours','store_payment_profiles','incidents',
     'categories','products','option_groups','options','addresses','courier_profiles','courier_devices',
     'courier_locations','orders','order_items','order_events','offers','ratings','receipts','fraud_events',
     'ledger_accounts','ledger_journals','ledger_lines','statements','statement_payments','payouts','deposits',
@@ -1314,6 +1314,7 @@ create policy courier_profile_self_insert on public.courier_profiles for insert 
 create policy courier_profile_self_update on public.courier_profiles for update to authenticated using(user_id=auth.uid() and approval_status='pending') with check(user_id=auth.uid() and approval_status='pending');
 create policy courier_locations_self_insert on public.courier_locations for insert to authenticated with check(courier_user_id=auth.uid() and exists(select 1 from public.courier_profiles cp where cp.user_id=auth.uid() and cp.approval_status='approved'));
 create policy offers_self_read on public.offers for select to authenticated using(courier_user_id=auth.uid());
+create policy incidents_self_read on public.incidents for select to authenticated using(user_id=auth.uid());
 create policy payouts_self_read on public.payouts for select to authenticated using(courier_user_id=auth.uid());
 create policy statements_merchant_read on public.statements for select to authenticated using(exists(select 1 from public.stores s where s.id=store_id and s.owner_user_id=auth.uid()));
 create policy statement_payments_merchant_read on public.statement_payments for select to authenticated using(exists(select 1 from public.statements st join public.stores s on s.id=st.store_id where st.id=statement_id and s.owner_user_id=auth.uid()));
