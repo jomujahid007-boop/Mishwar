@@ -198,6 +198,15 @@ do $$ declare ok boolean; begin
   select public.verify_order_handover('66666666-6666-4666-8666-666666666666','4321') into ok;
   if not ok then raise exception 'VALID_HANDOVER_CODE_REJECTED'; end if;
 end $$;
+do $ declare v_order public.orders; begin
+  select * into v_order from public.orders where id='66666666-6666-4666-8666-666666666666';
+  raise notice 'LEDGER_DEBUG actor=% courier=% status=% fee=% tip=% courier_share=% platform_share=%',
+    auth.uid(),v_order.courier_user_id,v_order.status,v_order.delivery_fee_sdg,v_order.tip_sdg,
+    v_order.courier_share_sdg,v_order.platform_share_sdg;
+  if v_order.courier_share_sdg+v_order.platform_share_sdg<>v_order.delivery_fee_sdg then
+    raise exception 'TEST_ORDER_SPLIT_INVALID';
+  end if;
+end $;
 select private.transition_order('66666666-6666-4666-8666-666666666666','ON_THE_WAY','DELIVERED',null);
 select public.record_courier_emergency('QA incident after delivery',null,15.5007,32.5599);
 
