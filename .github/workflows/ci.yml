@@ -27,6 +27,8 @@ jobs:
         with:
           node-version: 22
       - run: npm install
+      - run: node --check public/app.js
+      - run: node --check scripts/write-runtime-config.mjs
       - run: npm test
       - run: npm run build
       - name: Install PostgreSQL client

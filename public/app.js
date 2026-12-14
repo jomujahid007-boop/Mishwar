@@ -38,7 +38,7 @@ async function loadCatalog(){
  if(!cfg.supabaseUrl||!cfg.publishableKey){state.catalogStatus='unconfigured';render();return}
  state.catalogStatus='loading';
  try{
-  const base=cfg.supabaseUrl.replace(/\\/$/,'');
+  const base=cfg.supabaseUrl.replace(/\/$/,'');
   const response=await fetch(base+'/functions/v1/mishwar-api/catalog/stores',{headers:{apikey:cfg.publishableKey,Accept:'application/json'}});
   if(!response.ok)throw new Error('CATALOG_UNAVAILABLE');
   const payload=await response.json();
