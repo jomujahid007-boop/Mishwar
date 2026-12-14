@@ -22,3 +22,29 @@ $$;
 grant usage on schema auth to anon,authenticated;
 grant execute on function auth.uid() to anon,authenticated;
 grant execute on function auth.jwt() to anon,authenticated;
+
+-- Minimal Storage schema used by the integration tests; Supabase provides these objects in hosted projects.
+create schema if not exists storage;
+create table if not exists storage.buckets(
+  id text primary key,
+  name text not null,
+  public boolean not null default false,
+  file_size_limit bigint,
+  allowed_mime_types text[]
+);
+create table if not exists storage.objects(
+  id uuid primary key,
+  bucket_id text not null references storage.buckets(id),
+  name text not null,
+  owner uuid,
+  created_at timestamptz not null default now(),
+  unique(bucket_id,name)
+);
+create or replace function storage.foldername(name text) returns text[]
+language sql immutable as $fn$
+  select case when array_length(string_to_array(name,'/'),1)>1
+    then string_to_array(name,'/')[1:array_length(string_to_array(name,'/'),1)-1]
+    else array[]::text[] end;
+$fn$;
+grant usage on schema storage to anon,authenticated;
+grant execute on function storage.foldername(text) to anon,authenticated;

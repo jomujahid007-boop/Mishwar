@@ -22,6 +22,10 @@ insert into public.addresses(id,user_id,label,address_text,latitude,longitude)
 values('99999999-9999-4999-8999-999999999999','11111111-1111-4111-8111-111111111111','المنزل','عنوان اختبار - الخرطوم',15.5008,32.5600)
 on conflict(id) do nothing;
 
+insert into public.store_payment_profiles(store_id,bank_name,account_name,account_number,transfer_instructions,is_verified,verified_at)
+values('55555555-5555-4555-8555-555555555555','بنك الاختبار','مطعم الاختبار','1234567890','حوّل المبلغ إلى حساب المنشأة',true,now())
+on conflict(store_id) do nothing;
+
 insert into public.courier_profiles(user_id,vehicle_type,vehicle_plate,approval_status)
 values('33333333-3333-4333-8333-333333333333','motorbike','QA-123','approved')
 on conflict(user_id) do nothing;
@@ -93,8 +97,49 @@ do $$ declare n integer; changed integer; first_result jsonb; second_result json
   end;
 end $$;
 
+-- Customer receipt upload is private, duplicate evidence is flagged, and the merchant verifies payment.
+do $ declare
+  v_order uuid;
+  v_receipt jsonb;
+  v_duplicate jsonb;
+  v_receipt_id uuid;
+  v_hash text := encode(digest('mishwar-qa-receipt-bytes','sha256'),'hex');
+  v_path text;
+  v_i integer;
+begin
+  select id into v_order from public.orders where idempotency_key='qa-create-order-0001';
+  v_path := auth.uid()::text||'/'||v_order::text||'/receipt-original.jpg';
+  insert into storage.objects(id,bucket_id,name,owner)
+  values('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1','mishwar-private',v_path,auth.uid());
+  v_receipt := public.register_receipt(v_order,v_path,v_hash,'QA-TRANSFER-001',30500);
+  if v_receipt->>'accepted'<>'true' then raise exception 'RECEIPT_NOT_ACCEPTED'; end if;
+  v_receipt_id := (v_receipt->>'receipt_id')::uuid;
+
+  for v_i in 1..3 loop
+    v_path := auth.uid()::text||'/'||v_order::text||'/receipt-duplicate-'||v_i||'.jpg';
+    insert into storage.objects(id,bucket_id,name,owner)
+    values(gen_random_uuid(),'mishwar-private',v_path,auth.uid());
+    v_duplicate := public.register_receipt(v_order,v_path,v_hash,'QA-TRANSFER-DUP-'||v_i,30500);
+    if v_duplicate->>'accepted'<>'false' or v_duplicate->>'reason'<>'DUPLICATE_RECEIPT' then
+      raise exception 'DUPLICATE_RECEIPT_NOT_FLAGGED';
+    end if;
+  end loop;
+  if (select status from public.profiles where id=auth.uid())<>'blocked' then
+    raise exception 'THREE_FRAUD_STRIKES_MUST_BLOCK_ACCOUNT';
+  end if;
+  perform set_config('mishwar.qa.receipt_id',v_receipt_id::text,true);
+end $;
+
 set request.jwt.claim.sub = '22222222-2222-4222-8222-222222222222';
 set request.jwt.claims = '{"sub":"22222222-2222-4222-8222-222222222222","app_metadata":{"role":"merchant"}}';
+do $ declare v_order_id uuid; v_receipt_id uuid; v_payment public.payment_status; begin
+  select id into v_order_id from public.orders where idempotency_key='qa-create-order-0001';
+  select current_setting('mishwar.qa.receipt_id')::uuid into v_receipt_id;
+  perform public.verify_order_payment(v_order_id,v_receipt_id,'verified','Bank transfer checked');
+  select payment_status into v_payment from public.orders where id=v_order_id;
+  if v_payment<>'verified' then raise exception 'MERCHANT_PAYMENT_VERIFICATION_FAILED'; end if;
+end $;
+
 select public.transition_order('66666666-6666-4666-8666-666666666666','PLACED','ACCEPTED','receipt verified');
 select public.transition_order('66666666-6666-4666-8666-666666666666','ACCEPTED','PREPARING',null);
 select private.transition_order('66666666-6666-4666-8666-666666666666','PREPARING','READY',null);
