@@ -1171,7 +1171,7 @@ as $mishwar$
 declare v_actor uuid:=auth.uid();
 begin
   if v_actor is null or not exists(select 1 from public.profiles p where p.id=v_actor and p.role='courier' and p.status='active') then raise exception 'COURIER_NOT_ACTIVE'; end if;
-  if p_online and not exists(select 1 from public.courier_profiles cp where cp.user_id=v_actor and cp.approval_status='approved') then raise exception 'COURIER_NOT_APPROVED'; end if;
+  if p_online and not exists(select 1 from public.courier_profiles cp where cp.user_id=v_actor and cp.approval_status='approved' and cp.city_id is not null and cp.last_location_at>=now()-interval '3 minutes') then raise exception 'COURIER_LOCATION_REQUIRED'; end if;
   update public.courier_profiles set is_online=p_online where user_id=v_actor;
   if not found then raise exception 'COURIER_PROFILE_NOT_FOUND'; end if;
   insert into public.audit_logs(actor_user_id,action,target_type,target_id,after_data)
@@ -1210,6 +1210,11 @@ begin
     and cp.is_online=true
     and cp.last_location_at>=now()-interval '3 minutes'
     and loc.recorded_at>=now()-interval '3 minutes'
+    and 6371.0*2*asin(sqrt(
+      power(sin(radians(st.latitude-loc.latitude)/2),2)+
+      cos(radians(st.latitude))*cos(radians(loc.latitude))*
+      power(sin(radians(st.longitude-loc.longitude)/2),2)
+    ))<=25
     and st.latitude is not null and st.longitude is not null
     and not exists(select 1 from public.orders active
       where active.courier_user_id=cp.user_id and active.status in ('ASSIGNED','PICKED_UP','ON_THE_WAY'))
