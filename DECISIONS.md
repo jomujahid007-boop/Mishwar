@@ -30,3 +30,11 @@ The authoritative product brief is `Mishwar_Build_Prompt.md` supplied by the own
 7. Run five-role Playwright journeys at 390px and 1280px, security, accessibility, performance and backup/restore checks.
 
 8. Delivery-fee default share is frozen per order at Driver 35% / Platform 65%; distance determines the fee, not the split. The delivery ledger posts STORE_RECEIVABLE debit, PLATFORM_DELIVERY_SHARE credit and COURIER_PAYABLE credit when an order is delivered. Customer transfers directly to merchant, so the merchant receivable remains outstanding until settlement.
+
+## 2026-12-14 — Operational slices added
+11. Customer browser flow now supports authentication screens, catalog/store product browsing, one-store cart, saved addresses, checkout, order details and private receipt upload. This remains inactive until the separate Supabase project is connected.
+12. Merchant portal now supports owned-store order review, signed receipt previews, payment approval/rejection and bank-transfer profile maintenance; owner approval is required after bank-detail edits.
+13. Courier portal supports approval-aware availability, manual GPS updates, 90-second dispatch offers, accept/decline, earnings view and emergency incident creation. Emergency reports queue for admin review only.
+14. Admin portal supports overview metrics, courier list, ready-order dispatch, incident queue and merchant bank-profile approvals.
+15. At delivery, the database posts a balanced double-entry journal: STORE_RECEIVABLE debit for delivery fee plus tip, PLATFORM_DELIVERY_SHARE credit for 65%, COURIER_PAYABLE credit for 35% plus tip. No cash is represented as received until settlement is recorded.
+16. CI runs Node tests/build, Deno Edge Function type-check, applies the schema to isolated PostgreSQL and runs RLS/order/payment/dispatch/ledger smoke tests. Hosted Supabase remains unprovisioned.

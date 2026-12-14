@@ -1,22 +1,28 @@
 # Mishwar | مشوار
 
-**مشوارك علينا** — a Sudan-focused, Arabic-first multi-vertical delivery platform.
+**مشوارك علينا** — a Sudan-focused, Arabic-first, multi-vertical delivery platform.
 
-## Interfaces
+## Entry points
 - Customer PWA: `/customer`
-- Courier PWA: `/courier`
+- Courier portal: `/courier`
 - Merchant portal: `/merchant`
 - Owner/admin console: `/admin`
-- Public tracking: `/track`
+- Public tracking shell: `/track`
 
-## Engineering status
-The repository contains the visual PWA shell plus the first backend foundation slice:
-- PostgreSQL schema and row-level security migration under `supabase/migrations`.
-- Local-only demo seed data under `supabase/seed.sql` (all demo stores/products are marked `is_demo=true` and excluded from public catalog policies).
-- Shared, pure delivery-pricing and order-state domain modules under `src/domain`.
-- Automated Node test suite and GitHub Actions build/test workflow.
+## Implemented in source control
+- Arabic-first responsive PWA shell, route-based customer/courier/merchant/admin screens.
+- Supabase Auth sign-in/sign-up screens and refreshable browser sessions.
+- Catalog browsing, one-merchant cart, address entry, server-priced order creation and idempotency.
+- Verified merchant bank-transfer profile snapshot, private receipt upload, SHA-256/transaction-reference duplicate checks, fraud strikes, merchant payment review and owner approval.
+- Central manual dispatch offers with a 90-second expiry, courier accept/decline, online/offline status, manual GPS point updates and emergency incident queue.
+- Guarded order state transitions and one-time four-digit delivery handover.
+- Double-entry delivery ledger posting on delivery: store receivable debit, platform 65% share credit, courier 35% payable credit (tip is included in courier payable).
+- PostgreSQL schema, RLS, private functions, API Edge Function, local seed data and CI integration tests.
 
-**This is not yet a production-operational delivery service.** No Mishwar Supabase project has been provisioned or connected. Authentication screens, order creation, payment verification, dispatch, GPS, live chat, WhatsApp reverse verification, ledger posting and public tracking still require their subsequent implementation and environment setup. The app must not display demo seed rows as real merchants.
+## Deployment status
+**Not yet production-operational.** Source code and the Vercel PWA are deployed, and the database migration is exercised in an isolated PostgreSQL CI environment. No separate Mishwar Supabase project is provisioned or connected yet. Therefore authentication, checkout, receipts, dispatch, GPS, payment verification and accounting are not live on the public site until the new Supabase project is created, the migration is applied, the Edge Function is deployed and Vercel runtime variables are configured.
+
+The public UI must not imply that sample merchants, prices, orders, maps or tracking positions are real. Demo seed merchants/products are marked `is_demo=true` and excluded from the public catalog.
 
 ## Local development
 Requirements: Node.js 22+ and npm.
@@ -28,15 +34,21 @@ npm run build
 npm run dev
 ```
 
-## Database setup (new Mishwar project only)
-1. Create a separate Supabase project named Mishwar in the owner's chosen organization; do not reuse Jo0oki, Super or ZOL Food projects.
+## Database setup — separate Mishwar project only
+1. Provision a new Supabase project named Mishwar in the owner's organization. Do not repurpose Jo0oki, Super or ZOL Food projects.
 2. Apply `supabase/migrations/20261214000100_initial_schema.sql`.
 3. For local development only, run `supabase/seed.sql`.
 4. Deploy `supabase/functions/mishwar-api`.
-5. Configure Vercel environment variables only after the new project exists: `MISHWAR_SUPABASE_URL` and `MISHWAR_SUPABASE_PUBLISHABLE_KEY`. Never place a service-role/secret key in the browser.
-6. Bootstrap the owner through a trusted administrative process; never assign the owner role from user-editable metadata.
+5. Configure Vercel environment variables: `MISHWAR_SUPABASE_URL` and `MISHWAR_SUPABASE_PUBLISHABLE_KEY`. Never place a service-role/secret key in the browser.
+6. Bootstrap the owner through a trusted administrative process, enroll MFA and assign only server-controlled `app_metadata` roles.
 
-The first database migration uses Supabase Auth identities, Postgres RLS, append-only audit/order/ledger records, guarded optimistic order transitions, and a one-time delivery handover code. Review and test the migration against a disposable project before production data is introduced.
+## Important operational rules
+- Customer transfers store-order funds directly to the merchant. The platform does not claim to collect or hold those funds.
+- Delivery fee defaults to Driver 35% / Platform 65%; the split is frozen per order. The delivery ledger records a merchant receivable until the merchant settles it.
+- No COD, card gateway, Bankak API, WhatsApp Business API, map/routing provider, AI model or paid service is assumed.
+- Courier location updates are manual in this milestone; no background tracking is claimed.
+- Emergency reports enter the Mishwar admin incident queue; they do not call public emergency services.
+- Never expose service-role keys, receipt paths, identity documents or customer data in public pages.
 
-## Cost and secrets
-No paid provider, API, subscription, or infrastructure is enabled by this repository. WhatsApp Cloud API, map/routing provider, AI model provider, storage and SMS fallback remain disabled until their availability and costs are explicitly approved. Secrets must be stored in Vercel/Supabase environment settings, never committed.
+## Remaining before launch
+Owner MFA and phone verification provider, merchant/courier onboarding and approvals, staff permission UI, QR handover display/scan, live tracking/realtime, merchant settlements, driver payout execution, reconciliation, refunds/disputes, map selection/routing, support/chat, AI Office, WhatsApp integration, public tracking, accessibility/performance/security review and full multi-role browser journeys.
