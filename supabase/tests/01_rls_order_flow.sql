@@ -72,6 +72,7 @@ do $$ declare n integer; changed integer; first_result jsonb; second_result json
     'qa-create-order-0001'
   );
   if (first_result->>'total_sdg')::bigint <> 30500 then raise exception 'CHECKOUT_TOTAL_WRONG'; end if;
+  if (first_result->>'courier_percent')::integer <> 35 or (first_result->>'courier_share_sdg')::bigint <> 3500 or (first_result->>'platform_share_sdg')::bigint <> 6500 then raise exception 'DELIVERY_SPLIT_MUST_BE_35_65'; end if;
   if first_result->>'replayed' <> 'false' then raise exception 'FIRST_CHECKOUT_MUST_NOT_BE_REPLAY'; end if;
   second_result := public.create_store_order(
     '55555555-5555-4555-8555-555555555555',
@@ -201,4 +202,8 @@ do $$ declare n integer; status_value public.order_status; attempts integer; beg
   if n <> 8 then raise exception 'EXPECTED_8_ORDER_EVENTS_GOT_%',n; end if;
   select handover_attempts into attempts from public.orders where id='66666666-6666-4666-8666-666666666666';
   if attempts <> 1 then raise exception 'HANDOVER_ATTEMPT_COUNTER_WRONG'; end if;
+  select count(*) into n from public.ledger_journals where event_type='ORDER_DELIVERED' and reference_id='66666666-6666-4666-8666-666666666666';
+  if n<>1 then raise exception 'DELIVERY_LEDGER_JOURNAL_MISSING'; end if;
+  if (select sum(debit_sdg) from public.ledger_lines l join public.ledger_journals j on j.id=l.journal_id where j.event_type='ORDER_DELIVERED' and j.reference_id='66666666-6666-4666-8666-666666666666') <> 10000 then raise exception 'DELIVERY_LEDGER_DEBIT_WRONG'; end if;
+  if (select sum(credit_sdg) from public.ledger_lines l join public.ledger_journals j on j.id=l.journal_id where j.event_type='ORDER_DELIVERED' and j.reference_id='66666666-6666-4666-8666-666666666666') <> 10000 then raise exception 'DELIVERY_LEDGER_CREDIT_WRONG'; end if;
 end $$;

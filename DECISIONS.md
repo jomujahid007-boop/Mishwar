@@ -28,3 +28,5 @@ The authoritative product brief is `Mishwar_Build_Prompt.md` supplied by the own
 5. Complete double-entry ledger, daily close, statements, payouts, anti-fraud and reconciliation.
 6. Complete support desks, guarded AI, WhatsApp, errands, family orders, promotions.
 7. Run five-role Playwright journeys at 390px and 1280px, security, accessibility, performance and backup/restore checks.
+
+8. Delivery-fee default share is frozen per order at Driver 35% / Platform 65%; distance determines the fee, not the split. The delivery ledger posts STORE_RECEIVABLE debit, PLATFORM_DELIVERY_SHARE credit and COURIER_PAYABLE credit when an order is delivered. Customer transfers directly to merchant, so the merchant receivable remains outstanding until settlement.
