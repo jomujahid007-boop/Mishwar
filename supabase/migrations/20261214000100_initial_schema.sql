@@ -566,7 +566,8 @@ create table public.files (
 -- Deferred integrity constraint: a journal cannot commit unless it has at least two balanced lines.
 create or replace function public.check_ledger_journal_balance() returns trigger
 language plpgsql
-set search_path = public, pg_temp
+security definer
+set search_path = pg_catalog, public, pg_temp
 as $$
 declare
   v_journal uuid;
