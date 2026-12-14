@@ -590,7 +590,8 @@ language plpgsql
 set search_path = public, pg_temp
 as $$
 begin
-  if new.role <> old.role and public.current_app_role() <> 'owner'
+  if new.role <> old.role and current_user not in ('postgres','supabase_admin')
+     and public.current_app_role() <> 'owner'
      and coalesce(current_setting('request.jwt.claim.role', true),'') <> 'service_role' then
     raise exception 'ROLE_CHANGE_FORBIDDEN';
   end if;
