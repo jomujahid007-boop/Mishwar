@@ -76,7 +76,7 @@ function statusMessage(error) {
 function notice(text) { state.notice=text; }
 function noticeHtml() { return state.notice ? '<div class="notice" id="flow-notice">'+esc(state.notice)+'</div>' : ""; }
 function field(label,name,placeholder,type) {
-  return '<label class="flow-field"><span>'+esc(label)+'</span><input name="'+esc(name)+'" type="'+(type||"text")+'" placeholder="'+esc(placeholder||"")+'" required /></label>';
+  return '<label class="flow-field"><span>'+esc(label)+'</span><input name="'+esc(name)+'" type="'+(type||"text")+'" placeholder="'+esc(placeholder||"")+'"'+(type==="number"?' step="any"':'')+' required /></label>';
 }
 function button(label,action,disabled) {
   return '<button class="btn" type="button" data-flow-action="'+action+'" '+(disabled?"disabled":"")+'>'+esc(label)+'</button>';
@@ -103,7 +103,7 @@ function storePage() {
   const products=state.products.map(p=>{
     const blocked=!!p.requires_prescription;
     return '<article class="store-card"><div class="store-art">'+(blocked?"💊":"🛍️")+'</div><div class="store-info"><strong>'+esc(p.name_ar)+'</strong><p>'+esc(p.description||"")+'</p><div class="store-meta"><span>'+money(p.price_sdg)+'</span><span class="store-tag">'+(blocked?"وصفة مطلوبة":"متاح")+'</span></div>'+
-      (blocked?'<small>الطلب متوقف حتى تفعيل التحقق من الوصفات الطبية.</small>':button("أضف للسلة","add-product").replace('data-flow-action="add-product"','data-flow-action="add-product" data-product-id="'+esc(p.id)+''))+
+      (blocked?'<small>الطلب متوقف حتى تفعيل التحقق من الوصفات الطبية.</small>':'<button class="btn" type="button" data-flow-action="add-product" data-product-id="'+esc(p.id)+'">أضف للسلة</button>'+
       '</div></article>';
   }).join("");
   return '<section class="panel"><div class="eyebrow">MISHWAR · '+esc(state.store.vertical)+'</div><h1>'+esc(state.store.name)+'</h1><p class="sub">'+esc(state.store.description||state.store.address_text||"")+'</p>'+
