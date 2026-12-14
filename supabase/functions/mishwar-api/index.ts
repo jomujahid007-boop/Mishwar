@@ -21,6 +21,8 @@ function safeError(message: string) {
     "PRODUCT_NOT_AVAILABLE", "MINIMUM_ORDER_NOT_MET", "MAX_DELIVERY_DISTANCE_EXCEEDED",
     "STORE_PAYMENT_DETAILS_MISSING", "ORDER_NOT_AWAITING_PAYMENT", "RECEIPT_AMOUNT_MISMATCH",
     "DUPLICATE_RECEIPT", "PAYMENT_VERIFICATION_FORBIDDEN", "RECEIPT_NOT_FOUND", "ACCOUNT_NOT_ACTIVE",
+    "INVALID_RECEIPT_PATH", "INVALID_RECEIPT_HASH", "INVALID_TRANSACTION_REFERENCE", "INVALID_RECEIPT_AMOUNT",
+    "RECEIPT_FILE_NOT_FOUND", "ORDER_NOT_AWAITING_PAYMENT", "STORE_PAYMENT_DETAILS_MISSING",
   ];
   return known.find((code) => message.includes(code)) ?? "REQUEST_FAILED";
 }
@@ -176,7 +178,7 @@ Deno.serve(async (request: Request) => {
       return reply(201, { accepted: true, recorded_at: new Date().toISOString() });
     }
 
-    if (request.method === "GET" && route.endsWith("/orders")) {
+    if (request.method === "GET" && segments.length === 4 && segments.at(-1) === "orders") {
       await requireUser(client, request);
       const { data, error } = await client.from("orders")
         .select("id,order_number,store_id,order_type,status,payment_status,items_subtotal_sdg,delivery_fee_sdg,tip_sdg,total_sdg,payment_details_snapshot,created_at,order_items(product_name_snapshot,quantity,unit_price_sdg,line_total_sdg),receipts(id,amount_sdg,transaction_reference,verification_status,created_at)")
