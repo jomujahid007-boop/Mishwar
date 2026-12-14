@@ -1585,6 +1585,11 @@ create policy stores_public_read on public.stores for select to anon,authenticat
 create policy stores_owner_read on public.stores for select to authenticated using (owner_user_id=auth.uid() or public.current_app_role()='owner');
 create policy stores_owner_all on public.stores for all to authenticated using(public.current_app_role()='owner') with check(public.current_app_role()='owner');
 create policy store_payment_profile_merchant_read on public.store_payment_profiles for select to authenticated using(exists(select 1 from public.stores s where s.id=store_id and s.owner_user_id=auth.uid()));
+create policy store_payment_profile_staff_read on public.store_payment_profiles for select to authenticated using(
+  public.current_app_role()='staff' and exists(select 1 from public.staff_permissions p where p.staff_user_id=auth.uid() and p.area='finance' and (p.can_view or p.can_manage))
+  and exists(select 1 from public.stores s where s.id=store_id and (not exists(select 1 from public.staff_cities sc where sc.staff_user_id=auth.uid())
+    or exists(select 1 from public.staff_cities sc where sc.staff_user_id=auth.uid() and sc.city_id=s.city_id)))
+);
 create policy store_payment_profile_merchant_insert on public.store_payment_profiles for insert to authenticated with check(not is_verified and exists(select 1 from public.stores s where s.id=store_id and s.owner_user_id=auth.uid()));
 create policy store_payment_profile_merchant_update on public.store_payment_profiles for update to authenticated using(exists(select 1 from public.stores s where s.id=store_id and s.owner_user_id=auth.uid())) with check(exists(select 1 from public.stores s where s.id=store_id and s.owner_user_id=auth.uid()));
 create policy categories_public_read on public.categories for select to anon,authenticated using (is_active);
@@ -1601,6 +1606,11 @@ create policy orders_customer_insert on public.orders for insert to authenticate
 create policy orders_owner_read on public.orders for select to authenticated using(public.current_app_role()='owner');
 create policy orders_store_read on public.orders for select to authenticated using(exists(select 1 from public.stores s where s.id=store_id and s.owner_user_id=auth.uid()));
 create policy orders_courier_read on public.orders for select to authenticated using(courier_user_id=auth.uid());
+create policy orders_staff_read on public.orders for select to authenticated using(
+  public.current_app_role()='staff' and exists(select 1 from public.staff_permissions p where p.staff_user_id=auth.uid() and p.area='orders' and (p.can_view or p.can_manage))
+  and (not exists(select 1 from public.staff_cities sc where sc.staff_user_id=auth.uid())
+    or exists(select 1 from public.staff_cities sc where sc.staff_user_id=auth.uid() and sc.city_id=public.orders.city_id))
+);
 create policy orders_offer_read on public.orders for select to authenticated using(exists(select 1 from public.offers f where f.order_id=id and f.courier_user_id=auth.uid() and f.status='offered'));
 create policy order_items_read on public.order_items for select to authenticated using(exists(select 1 from public.orders o where o.id=order_id));
 create policy order_items_customer_insert on public.order_items for insert to authenticated with check(exists(select 1 from public.orders o where o.id=order_id and o.customer_user_id=auth.uid() and o.status='PLACED'));
@@ -1616,6 +1626,11 @@ create policy courier_profile_self_update on public.courier_profiles for update 
 create policy courier_locations_self_insert on public.courier_locations for insert to authenticated with check(courier_user_id=auth.uid() and exists(select 1 from public.courier_profiles cp where cp.user_id=auth.uid() and cp.approval_status='approved'));
 create policy offers_self_read on public.offers for select to authenticated using(courier_user_id=auth.uid());
 create policy incidents_self_read on public.incidents for select to authenticated using(user_id=auth.uid());
+create policy incidents_staff_read on public.incidents for select to authenticated using(
+  public.current_app_role()='staff' and exists(select 1 from public.staff_permissions p where p.staff_user_id=auth.uid() and p.area='couriers' and (p.can_view or p.can_manage))
+  and (not exists(select 1 from public.staff_cities sc where sc.staff_user_id=auth.uid())
+    or exists(select 1 from public.staff_cities sc join public.orders o on o.city_id=sc.city_id where sc.staff_user_id=auth.uid() and o.id=public.incidents.order_id))
+);
 create policy admin_alerts_staff_read on public.admin_alerts for select to authenticated using(
   public.current_app_role()='staff' and exists(select 1 from public.staff_permissions p where p.staff_user_id=auth.uid() and p.area='orders' and (p.can_view or p.can_manage))
   and (not exists(select 1 from public.staff_cities sc where sc.staff_user_id=auth.uid())
@@ -1629,6 +1644,11 @@ create policy notifications_self_update on public.notifications for update to au
 create policy loyalty_self_read on public.loyalty_ledger for select to authenticated using(user_id=auth.uid());
 create policy receipts_customer_read on public.receipts for select to authenticated using(uploaded_by=auth.uid());
 create policy receipts_merchant_read on public.receipts for select to authenticated using(exists(select 1 from public.orders o join public.stores s on s.id=o.store_id where o.id=order_id and s.owner_user_id=auth.uid()));
+create policy receipts_staff_read on public.receipts for select to authenticated using(
+  public.current_app_role()='staff' and exists(select 1 from public.staff_permissions p where p.staff_user_id=auth.uid() and p.area='finance' and (p.can_view or p.can_manage))
+  and exists(select 1 from public.orders o where o.id=order_id and (not exists(select 1 from public.staff_cities sc where sc.staff_user_id=auth.uid())
+    or exists(select 1 from public.staff_cities sc where sc.staff_user_id=auth.uid() and sc.city_id=o.city_id)))
+);
 create policy receipts_customer_insert on public.receipts for insert to authenticated with check(uploaded_by=auth.uid() and exists(select 1 from public.orders o where o.id=order_id and o.customer_user_id=auth.uid() and o.payment_status='pending'));
 create policy chat_threads_participant_read on public.chat_threads for select to authenticated using(customer_user_id=auth.uid() or assigned_staff_user_id=auth.uid());
 create policy chat_threads_customer_insert on public.chat_threads for insert to authenticated with check(customer_user_id=auth.uid());
