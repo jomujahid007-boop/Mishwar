@@ -1457,6 +1457,8 @@ begin
   if v_role='owner' then perform private.require_owner_mfa(); end if;
   select exists(select 1 from public.staff_permissions p where p.staff_user_id=v_actor and p.area='orders' and p.can_manage=true) into v_allowed;
   if v_role<>'owner' and not (v_role='staff' and v_allowed) then raise exception 'DISPATCH_FORBIDDEN'; end if;
+  if v_role='staff' and exists(select 1 from public.staff_cities sc where sc.staff_user_id=v_actor)
+    and not exists(select 1 from public.staff_cities sc join public.orders o on o.city_id=sc.city_id where sc.staff_user_id=v_actor and o.id=p_order_id) then raise exception 'CITY_SCOPE_FORBIDDEN'; end if;
   v_offer:=private.dispatch_next_courier(p_order_id);
   return v_offer;
 end;
