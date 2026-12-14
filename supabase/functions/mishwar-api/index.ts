@@ -23,7 +23,7 @@ function safeError(message: string) {
     "DUPLICATE_RECEIPT", "PAYMENT_VERIFICATION_FORBIDDEN", "RECEIPT_NOT_FOUND", "ACCOUNT_NOT_ACTIVE",
     "INVALID_RECEIPT_PATH", "INVALID_RECEIPT_HASH", "INVALID_TRANSACTION_REFERENCE", "INVALID_RECEIPT_AMOUNT",
     "RECEIPT_FILE_NOT_FOUND", "ORDER_NOT_AWAITING_PAYMENT", "STORE_PAYMENT_DETAILS_MISSING",
-    "COURIER_NOT_ACTIVE", "COURIER_NOT_APPROVED", "COURIER_PROFILE_NOT_FOUND", "COURIER_LOCATION_REQUIRED", "OFFER_NOT_FOUND",
+    "COURIER_NOT_ACTIVE", "COURIER_NOT_APPROVED", "COURIER_PROFILE_NOT_FOUND", "COURIER_LOCATION_REQUIRED", "INVALID_DEVICE_FINGERPRINT", "DEVICE_APPROVAL_FORBIDDEN", "DEVICE_REQUEST_NOT_FOUND", "OFFER_NOT_FOUND",
     "OFFER_ALREADY_RESPONDED", "OFFER_EXPIRED", "ORDER_ALREADY_ASSIGNED", "INVALID_OFFER_DECISION",
     "DISPATCH_FORBIDDEN", "OWNER_MFA_REQUIRED", "ORDER_NOT_READY_FOR_DISPATCH", "INCIDENT_REASON_REQUIRED", "INCIDENT_ORDER_NOT_ASSIGNED",
   ];
@@ -172,6 +172,15 @@ Deno.serve(async (request: Request) => {
       return reply(200, { orders });
     }
 
+    if (request.method === "POST" && route.endsWith("/courier/device/bind")) {
+      await requireUser(client, request);
+      const body=await readJson(request);
+      if(!body||typeof body.fingerprint_hash!=="string")return reply(400,{error:"INVALID_DEVICE_FINGERPRINT"});
+      const {data,error}=await client.rpc("bind_courier_device",{p_fingerprint_hash:body.fingerprint_hash});
+      if(error)return reply(403,{error:safeError(error.message)});
+      return reply(200,data);
+    }
+
     if (request.method === "GET" && route.endsWith("/courier/profile")) {
       const user = await requireUser(client, request);
       const { data, error } = await client.from("courier_profiles")
@@ -293,6 +302,13 @@ Deno.serve(async (request: Request) => {
       return reply(200,{orders:data||[]});
     }
 
+    if (request.method === "GET" && route.endsWith("/admin/device-requests")) {
+      await requireUser(client, request);
+      const {data,error}=await client.from("courier_device_requests").select("id,courier_user_id,device_fingerprint_hash,status,requested_at,courier_profiles!inner(city_id,profiles!inner(display_name,phone_e164))").eq("status","pending").order("requested_at",{ascending:true});
+      if(error)return reply(503,{error:"DEVICE_REQUESTS_UNAVAILABLE"});
+      return reply(200,{requests:data||[]});
+    }
+
     if (request.method === "GET" && route.endsWith("/admin/payment-profiles")) {
       await requireUser(client, request);
       const { data, error } = await client.from("store_payment_profiles")
@@ -316,6 +332,17 @@ Deno.serve(async (request: Request) => {
         .eq("status","open").order("created_at",{ascending:false});
       if (error) return reply(503,{error:"INCIDENTS_UNAVAILABLE"});
       return reply(200,{incidents:data||[]});
+    }
+
+    if (request.method === "POST" && segments.at(-1) === "approve-device" && segments.at(-3) === "couriers" && segments.at(-4) === "admin") {
+      await requireUser(client, request);
+      const courierId=segments.at(-2)!;
+      const body=await readJson(request);
+      if(!body||typeof body.request_id!=="string")return reply(400,{error:"INVALID_DEVICE_APPROVAL"});
+      const {data,error}=await client.rpc("approve_courier_device",{p_request_id:body.request_id});
+      if(error)return reply(403,{error:safeError(error.message)});
+      if(data?.courier_user_id!==courierId)return reply(409,{error:"DEVICE_REQUEST_COURIER_MISMATCH"});
+      return reply(200,data);
     }
 
     if (request.method === "POST" && segments.at(-1) === "dispatch" && segments.at(-3) === "orders" && segments.at(-4) === "admin") {
