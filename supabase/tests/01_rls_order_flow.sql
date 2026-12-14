@@ -38,9 +38,12 @@ insert into public.store_payment_profiles(store_id,bank_name,account_name,accoun
 values('55555555-5555-4555-8555-555555555555','بنك الاختبار','مطعم الاختبار','1234567890','حوّل المبلغ إلى حساب المنشأة',true,now())
 on conflict(store_id) do nothing;
 
-insert into public.courier_profiles(user_id,vehicle_type,vehicle_plate,approval_status,is_online)
-values('33333333-3333-4333-8333-333333333333','motorbike','QA-123','approved',true)
-on conflict(user_id) do nothing;
+insert into public.courier_profiles(user_id,city_id,vehicle_type,vehicle_plate,approval_status,is_online)
+select '33333333-3333-4333-8333-333333333333',id,'motorbike','QA-123','approved',false
+from public.cities where slug='khartoum'
+on conflict(user_id) do update set city_id=excluded.city_id,approval_status='approved',is_online=false;
+insert into public.courier_locations(courier_user_id,latitude,longitude,accuracy_m,recorded_at)
+values('33333333-3333-4333-8333-333333333333',15.5007,32.5599,8,now());
 
 insert into public.orders(
  id,customer_user_id,store_id,courier_user_id,city_id,order_type,status,payment_status,
@@ -167,6 +170,10 @@ do $$ begin
   end;
 end $$;
 
+set request.jwt.claim.sub = '33333333-3333-4333-8333-333333333333';
+set request.jwt.claims = '{"sub":"33333333-3333-4333-8333-333333333333","app_metadata":{"role":"courier"}}';
+select public.bind_courier_device(encode(digest('mishwar-qa-device-1','sha256'),'hex'));
+
 set request.jwt.claim.sub = '44444444-4444-4444-8444-444444444444';
 set request.jwt.claims = '{"sub":"44444444-4444-4444-8444-444444444444","app_metadata":{"role":"owner"},"aal":"aal1"}';
 do $$ begin
@@ -179,7 +186,14 @@ do $$ begin
 end $$;
 set request.jwt.claims = '{"sub":"44444444-4444-4444-8444-444444444444","app_metadata":{"role":"owner"},"aal":"aal2"}';
 select public.approve_courier_device((select id from public.courier_device_requests where courier_user_id='33333333-3333-4333-8333-333333333333' and status='pending'));
-do $$ declare v_offer public.offers; begin
+
+set request.jwt.claim.sub = '33333333-3333-4333-8333-333333333333';
+set request.jwt.claims = '{"sub":"33333333-3333-4333-8333-333333333333","app_metadata":{"role":"courier"}}';
+select public.set_courier_online(true);
+
+set request.jwt.claim.sub = '44444444-4444-4444-8444-444444444444';
+set request.jwt.claims = '{"sub":"44444444-4444-4444-8444-444444444444","app_metadata":{"role":"owner"},"aal":"aal2"}';
+do $ declare v_offer public.offers; begin
   v_offer := public.dispatch_next_courier('66666666-6666-4666-8666-666666666666');
   if v_offer.status<>'offered' then raise exception 'DISPATCH_OFFER_NOT_CREATED'; end if;
 end $$;
