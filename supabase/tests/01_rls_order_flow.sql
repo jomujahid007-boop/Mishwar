@@ -84,7 +84,7 @@ do $$ declare n integer; changed integer; first_result jsonb; second_result json
     'qa-create-order-0001'
   );
   if (first_result->>'total_sdg')::bigint <> 30500 then raise exception 'CHECKOUT_TOTAL_WRONG'; end if;
-  if (first_result->>'courier_percent')::integer <> 35 or (first_result->>'courier_share_sdg')::bigint <> 3500 or (first_result->>'platform_share_sdg')::bigint <> 6500 then raise exception 'DELIVERY_SPLIT_MUST_BE_35_65'; end if;
+  if (first_result->>'courier_percent')::integer <> 40 or (first_result->>'courier_share_sdg')::bigint <> 4000 or (first_result->>'platform_share_sdg')::bigint <> 6000 then raise exception 'DELIVERY_SPLIT_MUST_BE_40_60_AT_3KM'; end if;
   if first_result->>'replayed' <> 'false' then raise exception 'FIRST_CHECKOUT_MUST_NOT_BE_REPLAY'; end if;
   second_result := public.create_store_order(
     '55555555-5555-4555-8555-555555555555',
