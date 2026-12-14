@@ -7,7 +7,8 @@ const state = {
   orders: [], ordersLoaded: false, ordersAttempted: false, order: null, orderId: "", orderLoading: false, orderLoaded: false,
   notice: "", busy: false, roleCheck: "", merchantStores: [], merchantOrders: [], merchantAttempted: false, paymentProfile: null,
   courierProfile: null, courierOffers: [], courierEarnings: null, courierAttempted: false,
-  adminOverview: null, adminCouriers: [], adminReadyOrders: [], adminIncidents: [], adminPaymentProfiles: [], adminAttempted: false
+  adminOverview: null, adminCouriers: [], adminReadyOrders: [], adminIncidents: [], adminPaymentProfiles: [], adminAttempted: false,
+  mfaFactors: [], mfaEnroll: null, mfaFactorId: "", mfaChallengeId: "", mfaError: "", mfaAal: null
 };
 function readJson(value) { try { return value ? JSON.parse(value) : null; } catch { return null; } }
 function uuid() { if (crypto.randomUUID) return crypto.randomUUID(); const b=new Uint8Array(16); crypto.getRandomValues(b); b[6]=(b[6]&15)|64; b[8]=(b[8]&63)|128; const h=Array.from(b,x=>x.toString(16).padStart(2,"0")).join(""); return h.slice(0,8)+"-"+h.slice(8,12)+"-"+h.slice(12,16)+"-"+h.slice(16,20)+"-"+h.slice(20); }
@@ -251,6 +252,43 @@ function courierHistoryPage() {
   const rows=(state.courierEarnings?.orders||[]).map(o=>'<div class="line"><span>طلب #'+esc(o.order_number)+'</span><b>'+money(Number(o.courier_share_sdg||0)+Number(o.tip_sdg||0))+'</b></div>').join("");
   return '<section class="panel flow-panel"><h1>سجل التوصيل</h1>'+noticeHtml()+(rows||'<div class="empty-state">لا توجد توصيلات مكتملة بعد.</div>')+'</section>';
 }
+let supabaseMfaClient=null;
+async function getSupabaseMfaClient() {
+  if(!supabaseMfaClient) {
+    const sdk=await import("https://esm.sh/@supabase/supabase-js@2.120.0");
+    supabaseMfaClient=sdk.createClient(cfg().supabaseUrl,cfg().publishableKey,{auth:{persistSession:false,autoRefreshToken:false,detectSessionInUrl:false}});
+  }
+  if(state.session?.access_token) {
+    const current=await supabaseMfaClient.auth.getSession();
+    if(current.data.session?.access_token!==state.session.access_token) {
+      await supabaseMfaClient.auth.setSession({access_token:state.session.access_token,refresh_token:state.session.refresh_token});
+    }
+  }
+  return supabaseMfaClient;
+}
+async function loadMfa() {
+  const client=await getSupabaseMfaClient();
+  const [factors,aal]=await Promise.all([client.auth.mfa.listFactors(),client.auth.mfa.getAuthenticatorAssuranceLevel()]);
+  if(factors.error)throw factors.error;
+  if(aal.error)throw aal.error;
+  state.mfaFactors=[...(factors.data.totp||[]),...(factors.data.phone||[])];
+  state.mfaAal=aal.data;
+}
+function mfaPage() {
+  const verified=state.mfaFactors.filter(f=>f.status==="verified"&&f.factor_type==="totp");
+  const enroll=state.mfaEnroll;
+  const qr=enroll?.totp?.qr_code?'<img class="mfa-qr" alt="رمز QR لتطبيق المصادقة" src="data:image/svg+xml,'+encodeURIComponent(enroll.totp.qr_code)+'"/>':"";
+  const challenge=state.mfaChallengeId?'<form id="flow-mfa-verify-form"><label class="flow-field"><span>رمز تطبيق المصادقة (6 أرقام)</span><input name="code" inputmode="numeric" pattern="[0-9]{6,10}" minlength="6" maxlength="10" required /></label><button class="btn" type="submit">تحقق من الرمز</button></form>':"";
+  const setup=enroll?'<div class="notice">امسح الرمز بتطبيق Authenticator، أو أدخل المفتاح يدوياً:<br><strong>'+esc(enroll.totp.secret)+'</strong></div>'+qr+challenge:
+    (verified.length?'<p class="sub">تم تسجيل تطبيق مصادقة. تحقق من رمز التطبيق لإكمال دخول المالك.</p>'+button("إرسال تحدي المصادقة","mfa-challenge")+
+      (state.mfaChallengeId?challenge:""):
+      '<p class="sub">فعّل تطبيق مصادقة مثل Google Authenticator أو Apple Passwords. هذه الخطوة مجانية ولا تحتاج SMS.</p>'+button("إعداد تطبيق المصادقة","mfa-enroll"));
+  return '<section class="panel flow-panel"><div class="eyebrow">MISHWAR · أمان المالك</div><h1>المصادقة الثنائية</h1>'+noticeHtml()+
+    (state.mfaError?'<div class="notice">'+esc(state.mfaError)+'</div>':"")+
+    '<div class="line"><span>مستوى الجلسة</span><b>'+esc(state.mfaAal?.currentLevel||currentAal())+'</b></div>'+
+    (state.mfaAal?.currentLevel==="aal2"?'<div class="pill">تم التحقق من المصادقة الثنائية</div>':setup)+
+    '<p class="sub">الإجراءات الحساسة في لوحة المالك محمية على الخادم ولا تعمل قبل الوصول إلى aal2.</p></section>';
+}
 function adminPage() {
   const x=state.adminOverview||{};
   const mfaNotice=state.profile?.role==="owner"&&currentAal()!=="aal2"?'<div class="notice">المصادقة الثنائية TOTP مطلوبة لمالك المنصة قبل تنفيذ إجراءات التوزيع والاعتمادات المالية. الإجراءات الحساسة محمية على مستوى قاعدة البيانات.</div>':"";
@@ -319,6 +357,7 @@ function getPosition() {
 function render(path) {
   if (path.startsWith("/merchant")) { if(path==="/merchant/settings") return merchantSettingsPage(); if(path==="/merchant"||path==="/merchant/orders") return merchantPage(); }
   if (path.startsWith("/courier")) { if(path==="/courier/earnings") return courierEarningsPage(); if(path==="/courier/history") return courierHistoryPage(); if(path==="/courier"||path==="/courier/profile") return courierPage(); }
+  if (path==="/admin/security/mfa") return mfaPage();
   if (path.startsWith("/admin")) { if(path==="/admin/couriers") return adminCouriersPage(); if(path==="/admin/dispatch") return adminDispatchPage(); if(path==="/admin/incidents") return adminIncidentsPage(); if(path==="/admin/payment-profiles") return adminPaymentProfilesPage(); if(path==="/admin") return adminPage(); }
   if (path==="/login") return loginPage();
   if (path==="/register") return registerPage();
@@ -393,6 +432,7 @@ async function afterRender(path,rerender,navigate) {
   if (path.startsWith("/merchant")) await loadMerchantData(rerender);
   if (path.startsWith("/courier")) await loadCourierData(rerender);
   if (path.startsWith("/admin")) await loadAdminData(rerender);
+  if (path==="/admin/security/mfa") { try { await loadMfa(); } catch(e) { state.mfaError=e.message||"تعذر تحميل المصادقة الثنائية."; } rerender(); }
   if (path.startsWith("/customer/store/")) await loadStore(decodeURIComponent(path.split("/").pop()),rerender);
   if (path==="/customer/cart"||path==="/customer/addresses") await loadAddresses(rerender);
   if (path==="/customer/orders") await loadOrders(rerender);
@@ -409,7 +449,11 @@ async function submit(event,navigate) {
       const credential=identifier.includes("@")?{email:identifier,password}:{phone:identifier,password};
       saveSession(await authRequest("token?grant_type=password",credential));
       const next=form.dataset.next||"/customer";
-      await profile(); navigate(next);
+      await profile();
+      if(state.profile?.role==="owner") {
+        try { const client=await getSupabaseMfaClient(); const aal=await client.auth.mfa.getAuthenticatorAssuranceLevel(); if(aal.data?.nextLevel==="aal2"&&aal.data?.currentLevel!=="aal2"){navigate("/admin/security/mfa");return;} } catch {}
+      }
+      navigate(next);
     } catch(e) { notice(statusMessage(e)); state.busy=false; navigate("/login?next="+encodeURIComponent(form.dataset.next||"/customer")); }
     return true;
   }
@@ -435,6 +479,26 @@ async function submit(event,navigate) {
       state.addresses.unshift(result.address); state.addressesLoaded=true; notice("تم حفظ العنوان.");
     } catch(e) { notice(statusMessage(e)); }
     state.busy=false; navigate("/customer/addresses"); return true;
+  }
+  if (form.id==="flow-mfa-verify-form") {
+    event.preventDefault(); state.busy=true; state.mfaError="";
+    try {
+      const fd=new FormData(form), code=String(fd.get("code")||"").trim();
+      const client=await getSupabaseMfaClient();
+      const factors=await client.auth.mfa.listFactors();
+      if(factors.error)throw factors.error;
+      const factor=state.mfaEnroll?.id?state.mfaEnroll:(factors.data.totp||[]).find(x=>x.id===state.mfaFactorId)||(factors.data.totp||[]).find(x=>x.status==="verified");
+      if(!factor)throw new Error("لم يتم العثور على تطبيق مصادقة مسجل.");
+      let challengeId=state.mfaChallengeId;
+      if(!challengeId){const ch=await client.auth.mfa.challenge({factorId:factor.id});if(ch.error)throw ch.error;challengeId=ch.data.id;}
+      const verified=await client.auth.mfa.verify({factorId:factor.id,challengeId,code});
+      if(verified.error)throw verified.error;
+      const current=await client.auth.getSession();
+      if(current.data.session)saveSession(current.data.session);
+      state.profile=null; await profile(); state.mfaEnroll=null;state.mfaChallengeId="";state.mfaFactorId="";
+      await loadMfa(); notice("تم التحقق من المصادقة الثنائية. يمكنك الآن استخدام إجراءات المالك."); navigate("/admin");
+    } catch(e) { state.mfaError=e.message||"رمز التحقق غير صحيح."; }
+    state.busy=false; navigate("/admin/security/mfa"); return true;
   }
   if (form.id==="flow-payment-profile-form") {
     event.preventDefault(); state.busy=true;
@@ -509,6 +573,22 @@ async function click(event,navigate,rerender) {
     try { if(state.session) await fetch(base()+"/auth/v1/logout",{method:"POST",headers:headers()}); } catch {}
     clearSession(); state.addresses=[];state.addressesLoaded=false;state.addressesAttempted=false;state.orders=[];state.ordersLoaded=false;state.ordersAttempted=false;
     notice("تم تسجيل الخروج."); navigate("/customer"); return true;
+  }
+  if(action==="mfa-enroll") {
+    state.mfaError="";
+    try { const client=await getSupabaseMfaClient(); const result=await client.auth.mfa.enroll({factorType:"totp",friendlyName:"Mishwar Owner"}); if(result.error)throw result.error; state.mfaEnroll=result.data;state.mfaFactorId=result.data.id;state.mfaChallengeId=""; }
+    catch(e){state.mfaError=e.message||"تعذر بدء إعداد المصادقة الثنائية.";}
+    rerender(); return true;
+  }
+  if(action==="mfa-challenge") {
+    state.mfaError="";
+    try {
+      const client=await getSupabaseMfaClient();const factors=await client.auth.mfa.listFactors();if(factors.error)throw factors.error;
+      const factor=(factors.data.totp||[]).find(x=>x.status==="verified");if(!factor)throw new Error("لا يوجد تطبيق مصادقة موثق.");
+      state.mfaFactorId=factor.id;const challenge=await client.auth.mfa.challenge({factorId:factor.id});if(challenge.error)throw challenge.error;
+      state.mfaChallengeId=challenge.data.id;
+    } catch(e){state.mfaError=e.message||"تعذر إرسال تحدي المصادقة.";}
+    rerender(); return true;
   }
   if(action==="refresh-merchant"){state.merchantAttempted=false;await loadMerchantData(rerender);return true;}
   if(action==="refresh-courier"){state.courierAttempted=false;await loadCourierData(rerender);return true;}
