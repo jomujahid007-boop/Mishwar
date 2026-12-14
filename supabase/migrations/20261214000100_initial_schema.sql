@@ -1188,6 +1188,7 @@ language plpgsql security definer
 set search_path=pg_catalog,public,auth,private,pg_temp
 as $mishwar$
 declare
+  v_actor uuid:=auth.uid();
   v_order public.orders;
   v_offer public.offers;
   v_courier uuid;
@@ -1242,8 +1243,8 @@ begin
   insert into public.offers(order_id,courier_user_id,expires_at)
   values(p_order_id,v_courier,now()+interval '60 seconds')
   returning * into v_offer;
-  insert into public.audit_logs(action,target_type,target_id,after_data)
-  values('AUTO_DISPATCH_OFFER_CREATED','order',p_order_id::text,jsonb_build_object('offer_id',v_offer.id,'courier_user_id',v_courier));
+  insert into public.audit_logs(actor_user_id,action,target_type,target_id,after_data)
+  values(v_actor,'AUTO_DISPATCH_OFFER_CREATED','order',p_order_id::text,jsonb_build_object('offer_id',v_offer.id,'courier_user_id',v_courier));
   return v_offer;
 end;
 $mishwar$;
