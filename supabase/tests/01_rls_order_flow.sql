@@ -88,9 +88,12 @@ do $$ declare n integer; changed integer; first_result jsonb; second_result json
   if n <> 3 then raise exception 'IDEMPOTENCY_ORDER_COUNT_WRONG_%',n; end if;
   select count(*) into n from public.orders;
   if n <> 3 then raise exception 'RLS_CUSTOMER_ORDERS_EXPECTED_3_GOT_%',n; end if;
-  update public.orders set status='DELIVERED' where id='66666666-6666-4666-8666-666666666666';
-  get diagnostics changed = row_count;
-  if changed <> 0 then raise exception 'DIRECT_ORDER_STATUS_UPDATE_MUST_BE_BLOCKED'; end if;
+  begin
+    update public.orders set status='DELIVERED' where id='66666666-6666-4666-8666-666666666666';
+    get diagnostics changed = row_count;
+    if changed <> 0 then raise exception 'DIRECT_ORDER_STATUS_UPDATE_MUST_BE_BLOCKED'; end if;
+  exception when insufficient_privilege then null;
+  end;
   begin
     perform public.transition_order('66666666-6666-4666-8666-666666666666','PLACED','ACCEPTED',null);
     raise exception 'EXPECTED_CUSTOMER_TRANSITION_DENIAL';
