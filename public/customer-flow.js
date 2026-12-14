@@ -324,7 +324,7 @@ async function click(event,navigate,rerender) {
       localStorage.setItem(lastOrderKey,JSON.stringify(order));
       localStorage.removeItem("mishwar-checkout-key");
       state.cart={storeId:null,storeName:"",items:[]}; localStorage.removeItem("mishwar-cart");
-      state.ordersLoaded=false; navigate("/customer/order/"+encodeURIComponent(order.order_id));
+      state.ordersLoaded=false; state.ordersAttempted=false; navigate("/customer/order/"+encodeURIComponent(order.order_id));
     } catch(e) { notice(statusMessage(e)); state.busy=false; rerender(); }
     return true;
   }
