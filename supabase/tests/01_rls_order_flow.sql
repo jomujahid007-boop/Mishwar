@@ -1,0 +1,107 @@
+-- RLS, actor authorization, optimistic locking, payment gate and QR handover smoke test.
+insert into auth.users(id,email,phone,raw_user_meta_data) values
+ ('11111111-1111-4111-8111-111111111111','customer@mishwar.test','+249900000001','{"display_name":"عميل اختبار"}'),
+ ('22222222-2222-4222-8222-222222222222','merchant@mishwar.test','+249900000002','{"display_name":"تاجر اختبار"}'),
+ ('33333333-3333-4333-8333-333333333333','courier@mishwar.test','+249900000003','{"display_name":"مندوب اختبار"}'),
+ ('44444444-4444-4444-8444-444444444444','owner@mishwar.test','+249900000004','{"display_name":"مالك اختبار"}')
+on conflict(id) do nothing;
+
+update public.profiles set role='merchant',status='active' where id='22222222-2222-4222-8222-222222222222';
+update public.profiles set role='courier',status='active' where id='33333333-3333-4333-8333-333333333333';
+update public.profiles set role='owner',status='active' where id='44444444-4444-4444-8444-444444444444';
+
+insert into public.stores(id,owner_user_id,city_id,vertical,name,slug,status,is_open,is_demo)
+select '55555555-5555-4555-8555-555555555555','22222222-2222-4222-8222-222222222222',id,'restaurant','مطعم اختبار حقيقي','qa-real-store','approved',true,false
+from public.cities where slug='khartoum'
+on conflict(id) do nothing;
+
+insert into public.courier_profiles(user_id,vehicle_type,vehicle_plate,approval_status)
+values('33333333-3333-4333-8333-333333333333','motorbike','QA-123','approved')
+on conflict(user_id) do nothing;
+
+insert into public.orders(
+ id,customer_user_id,store_id,courier_user_id,city_id,order_type,status,payment_status,
+ items_subtotal_sdg,delivery_fee_sdg,tip_sdg,total_sdg,courier_percent,courier_share_sdg,
+ platform_share_sdg,handover_code_hash,idempotency_key
+)
+select '66666666-6666-4666-8666-666666666666',
+ '11111111-1111-4111-8111-111111111111','55555555-5555-4555-8555-555555555555',
+ '33333333-3333-4333-8333-333333333333',c.id,'store','PLACED','verified',
+ 50000,10000,0,60000,40,4000,6000,encode(digest('4321','sha256'),'hex'),'qa-order-1'
+from public.cities c where c.slug='khartoum'
+on conflict(id) do nothing;
+
+insert into public.orders(
+ id,customer_user_id,store_id,city_id,order_type,status,payment_status,
+ items_subtotal_sdg,delivery_fee_sdg,total_sdg,courier_percent,courier_share_sdg,
+ platform_share_sdg,idempotency_key
+)
+select '77777777-7777-4777-8777-777777777777',
+ '11111111-1111-4111-8111-111111111111','55555555-5555-4555-8555-555555555555',
+ c.id,'store','PLACED','pending',10000,10000,20000,40,4000,6000,'qa-order-pending'
+from public.cities c where c.slug='khartoum'
+on conflict(id) do nothing;
+
+set role anon;
+do $$ declare n integer; begin
+  select count(*) into n from public.stores;
+  if n <> 1 then raise exception 'RLS_PUBLIC_CATALOG_EXPECTED_1_GOT_%',n; end if;
+end $$;
+reset role;
+
+set role authenticated;
+set request.jwt.claim.sub = '11111111-1111-4111-8111-111111111111';
+set request.jwt.claims = '{"sub":"11111111-1111-4111-8111-111111111111","app_metadata":{"role":"customer"}}';
+do $$ declare n integer; changed integer; begin
+  select count(*) into n from public.orders;
+  if n <> 2 then raise exception 'RLS_CUSTOMER_ORDERS_EXPECTED_2_GOT_%',n; end if;
+  update public.orders set status='DELIVERED' where id='66666666-6666-4666-8666-666666666666';
+  get diagnostics changed = row_count;
+  if changed <> 0 then raise exception 'DIRECT_ORDER_STATUS_UPDATE_MUST_BE_BLOCKED'; end if;
+  begin
+    perform private.transition_order('66666666-6666-4666-8666-666666666666','PLACED','ACCEPTED',null);
+    raise exception 'EXPECTED_CUSTOMER_TRANSITION_DENIAL';
+  exception when others then
+    if sqlerrm <> 'ORDER_TRANSITION_FORBIDDEN' then raise; end if;
+  end;
+end $$;
+
+set request.jwt.claim.sub = '22222222-2222-4222-8222-222222222222';
+set request.jwt.claims = '{"sub":"22222222-2222-4222-8222-222222222222","app_metadata":{"role":"merchant"}}';
+select private.transition_order('66666666-6666-4666-8666-666666666666','PLACED','ACCEPTED','receipt verified');
+select private.transition_order('66666666-6666-4666-8666-666666666666','ACCEPTED','PREPARING',null);
+select private.transition_order('66666666-6666-4666-8666-666666666666','PREPARING','READY',null);
+do $$ begin
+  begin
+    perform private.transition_order('77777777-7777-4777-8777-777777777777','PLACED','ACCEPTED',null);
+    raise exception 'EXPECTED_PAYMENT_GATE';
+  exception when others then
+    if sqlerrm <> 'PAYMENT_NOT_VERIFIED' then raise; end if;
+  end;
+end $$;
+
+set request.jwt.claim.sub = '44444444-4444-4444-8444-444444444444';
+set request.jwt.claims = '{"sub":"44444444-4444-4444-8444-444444444444","app_metadata":{"role":"owner"}}';
+select private.transition_order('66666666-6666-4666-8666-666666666666','READY','ASSIGNED',null);
+
+set request.jwt.claim.sub = '33333333-3333-4333-8333-333333333333';
+set request.jwt.claims = '{"sub":"33333333-3333-4333-8333-333333333333","app_metadata":{"role":"courier"}}';
+select private.transition_order('66666666-6666-4666-8666-666666666666','ASSIGNED','PICKED_UP',null);
+select private.transition_order('66666666-6666-4666-8666-666666666666','PICKED_UP','ON_THE_WAY',null);
+do $$ declare ok boolean; begin
+  ok := private.verify_order_handover('66666666-6666-4666-8666-666666666666','0000');
+  if ok then raise exception 'WRONG_HANDOVER_CODE_ACCEPTED'; end if;
+  select private.verify_order_handover('66666666-6666-4666-8666-666666666666','4321') into ok;
+  if not ok then raise exception 'VALID_HANDOVER_CODE_REJECTED'; end if;
+end $$;
+select private.transition_order('66666666-6666-4666-8666-666666666666','ON_THE_WAY','DELIVERED',null);
+
+reset role;
+do $$ declare n integer; status_value public.order_status; attempts integer; begin
+  select status into status_value from public.orders where id='66666666-6666-4666-8666-666666666666';
+  if status_value <> 'DELIVERED' then raise exception 'ORDER_FLOW_DID_NOT_COMPLETE'; end if;
+  select count(*) into n from public.order_events where order_id='66666666-6666-4666-8666-666666666666';
+  if n <> 8 then raise exception 'EXPECTED_8_ORDER_EVENTS_GOT_%',n; end if;
+  select handover_attempts into attempts from public.orders where id='66666666-6666-4666-8666-666666666666';
+  if attempts <> 1 then raise exception 'HANDOVER_ATTEMPT_COUNTER_WRONG'; end if;
+end $$;

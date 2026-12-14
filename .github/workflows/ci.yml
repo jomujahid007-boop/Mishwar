@@ -7,12 +7,38 @@ on:
 jobs:
   verify:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: mishwar_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d mishwar_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-          cache: npm
       - run: npm install
       - run: npm test
       - run: npm run build
+      - name: Install PostgreSQL client
+        run: sudo apt-get update && sudo apt-get install -y postgresql-client
+      - name: Apply schema and local seed
+        env:
+          PGPASSWORD: postgres
+        run: |
+          psql -v ON_ERROR_STOP=1 -h localhost -U postgres -d mishwar_test -f supabase/tests/00_auth_stub.sql
+          psql -v ON_ERROR_STOP=1 -h localhost -U postgres -d mishwar_test -f supabase/migrations/20261214000100_initial_schema.sql
+          psql -v ON_ERROR_STOP=1 -h localhost -U postgres -d mishwar_test -f supabase/seed.sql
+      - name: Verify RLS, payment gate, state machine and QR handover
+        env:
+          PGPASSWORD: postgres
+        run: psql -v ON_ERROR_STOP=1 -h localhost -U postgres -d mishwar_test -f supabase/tests/01_rls_order_flow.sql
