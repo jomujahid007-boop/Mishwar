@@ -8,6 +8,7 @@ const state = {
   notice: "", busy: false, roleCheck: ""
 };
 function readJson(value) { try { return value ? JSON.parse(value) : null; } catch { return null; } }
+function uuid() { if (crypto.randomUUID) return uuid(); const b=new Uint8Array(16); crypto.getRandomValues(b); b[6]=(b[6]&15)|64; b[8]=(b[8]&63)|128; const h=Array.from(b,x=>x.toString(16).padStart(2,"0")).join(""); return h.slice(0,8)+"-"+h.slice(8,12)+"-"+h.slice(12,16)+"-"+h.slice(16,20)+"-"+h.slice(20); }
 function cfg() { return window.MISHWAR_CONFIG || {}; }
 function base() { const c=cfg(); return c.supabaseUrl && c.publishableKey ? c.supabaseUrl.replace(/\/$/,"") : ""; }
 function esc(value) { return String(value ?? "").replace(/[&<>"']/g, c => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[c])); }
@@ -228,7 +229,7 @@ async function afterRender(path,rerender,navigate) {
       ["/customer/orders","/customer/addresses","/customer/account"].includes(path)||path.startsWith("/customer/order/")) {
     await guard(path,navigate,rerender);
   }
-  if (path.startsWith("/customer/store/")) await loadStore(decodeURIComponent(path.split("/").at(-1)),rerender);
+  if (path.startsWith("/customer/store/")) await loadStore(decodeURIComponent(path.split("/").pop()),rerender);
   if (path==="/customer/cart"||path==="/customer/addresses") await loadAddresses(rerender);
   if (path==="/customer/orders") await loadOrders(rerender);
   if (path==="/customer/account") await loadProfile();
