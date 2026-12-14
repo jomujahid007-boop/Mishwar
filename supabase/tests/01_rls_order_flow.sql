@@ -126,9 +126,25 @@ select private.transition_order('66666666-6666-4666-8666-666666666666','ON_THE_W
 reset role;
 
 -- Balanced journal commits; an unbalanced journal is rejected by deferred constraints.
-insert into public.ledger_journals(event_type,reference_id,description,created_by)
-values('qa_test','balanced-1','Balanced test journal','44444444-4444-4444-8444-444444444444')
-returning id;
+with journal as (
+  insert into public.ledger_journals(event_type,reference_id,description,created_by)
+  values('qa_test','balanced-1','Balanced test journal','44444444-4444-4444-8444-444444444444')
+  returning id
+)
+insert into public.ledger_lines(journal_id,account_code,debit_sdg,credit_sdg)
+select id,'PLATFORM_BANK',1000,0 from journal
+union all
+select id,'PLATFORM_FEES',0,1000 from journal;
+
+do $ begin
+  begin
+    insert into public.ledger_journals(event_type,reference_id,description,created_by)
+    values('qa_test','unbalanced-1','Unbalanced test journal','44444444-4444-4444-8444-444444444444')
+    returning id into strict _unused;
+  exception when undefined_column then
+    raise;
+  end;
+end $;
 
 do $ declare n integer; status_value public.order_status; attempts integer; begin
   select status into status_value from public.orders where id='66666666-6666-4666-8666-666666666666';
