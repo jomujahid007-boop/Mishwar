@@ -8,7 +8,7 @@ const state = {
   notice: "", busy: false, roleCheck: "", merchantStores: [], merchantOrders: [], merchantAttempted: false, paymentProfile: null,
   courierProfile: null, courierOffers: [], courierEarnings: null, courierAttempted: false,
   adminOverview: null, adminCouriers: [], adminReadyOrders: [], adminIncidents: [], adminPaymentProfiles: [], adminAttempted: false,
-  mfaFactors: [], mfaEnroll: null, mfaFactorId: "", mfaChallengeId: "", mfaError: "", mfaAal: null
+  mfaFactors: [], mfaEnroll: null, mfaFactorId: "", mfaChallengeId: "", mfaError: "", mfaAal: null, mfaLoaded: false
 };
 function readJson(value) { try { return value ? JSON.parse(value) : null; } catch { return null; } }
 function uuid() { if (crypto.randomUUID) return crypto.randomUUID(); const b=new Uint8Array(16); crypto.getRandomValues(b); b[6]=(b[6]&15)|64; b[8]=(b[8]&63)|128; const h=Array.from(b,x=>x.toString(16).padStart(2,"0")).join(""); return h.slice(0,8)+"-"+h.slice(8,12)+"-"+h.slice(12,16)+"-"+h.slice(16,20)+"-"+h.slice(20); }
@@ -267,6 +267,8 @@ async function getSupabaseMfaClient() {
   return supabaseMfaClient;
 }
 async function loadMfa() {
+  if(state.mfaLoaded)return;
+  state.mfaLoaded=true;
   const client=await getSupabaseMfaClient();
   const [factors,aal]=await Promise.all([client.auth.mfa.listFactors(),client.auth.mfa.getAuthenticatorAssuranceLevel()]);
   if(factors.error)throw factors.error;
@@ -298,7 +300,7 @@ function adminPage() {
     '<div class="stat-card"><span>المندوبون المتصلون</span><div class="stat-value">'+(x.online_couriers??"—")+'</div></div>'+
     '<div class="stat-card"><span>بلاغات مفتوحة</span><div class="stat-value">'+(x.open_incidents??"—")+'</div></div></div>'+
     '<div class="section-title"><h2>طوابير الإدارة</h2></div>'+
-    '<div class="flow-actions"><a class="btn nav-item" href="/admin/couriers">إدارة المندوبين</a><a class="btn nav-item" href="/admin/dispatch">توزيع الطلبات</a><a class="btn nav-item" href="/admin/incidents">بلاغات الطوارئ</a><a class="btn nav-item" href="/admin/payment-profiles">اعتماد الحسابات البنكية</a></div></section>';
+    '<div class="flow-actions"><a class="btn nav-item" href="/admin/couriers">إدارة المندوبين</a><a class="btn nav-item" href="/admin/dispatch">توزيع الطلبات</a><a class="btn nav-item" href="/admin/incidents">بلاغات الطوارئ</a><a class="btn nav-item" href="/admin/payment-profiles">اعتماد الحسابات البنكية</a><a class="btn nav-item" href="/admin/security/mfa">أمان المالك</a></div></section>';
 }
 function adminCouriersPage() {
   const rows=state.adminCouriers.map(c=>{
@@ -495,10 +497,10 @@ async function submit(event,navigate) {
       if(verified.error)throw verified.error;
       const current=await client.auth.getSession();
       if(current.data.session)saveSession(current.data.session);
-      state.profile=null; await profile(); state.mfaEnroll=null;state.mfaChallengeId="";state.mfaFactorId="";
-      await loadMfa(); notice("تم التحقق من المصادقة الثنائية. يمكنك الآن استخدام إجراءات المالك."); navigate("/admin");
+      state.profile=null; await profile(); state.mfaEnroll=null;state.mfaChallengeId="";state.mfaFactorId="";state.mfaLoaded=false;
+      await loadMfa(); notice("تم التحقق من المصادقة الثنائية. يمكنك الآن استخدام إجراءات المالك.");
     } catch(e) { state.mfaError=e.message||"رمز التحقق غير صحيح."; }
-    state.busy=false; navigate("/admin/security/mfa"); return true;
+    state.busy=false; navigate(state.mfaAal?.currentLevel==="aal2"?"/admin":"/admin/security/mfa"); return true;
   }
   if (form.id==="flow-payment-profile-form") {
     event.preventDefault(); state.busy=true;
@@ -576,7 +578,7 @@ async function click(event,navigate,rerender) {
   }
   if(action==="mfa-enroll") {
     state.mfaError="";
-    try { const client=await getSupabaseMfaClient(); const result=await client.auth.mfa.enroll({factorType:"totp",friendlyName:"Mishwar Owner"}); if(result.error)throw result.error; state.mfaEnroll=result.data;state.mfaFactorId=result.data.id;state.mfaChallengeId=""; }
+    try { const client=await getSupabaseMfaClient(); const result=await client.auth.mfa.enroll({factorType:"totp",friendlyName:"Mishwar Owner"}); if(result.error)throw result.error; state.mfaEnroll=result.data;state.mfaFactorId=result.data.id; const challenge=await client.auth.mfa.challenge({factorId:result.data.id});if(challenge.error)throw challenge.error;state.mfaChallengeId=challenge.data.id; }
     catch(e){state.mfaError=e.message||"تعذر بدء إعداد المصادقة الثنائية.";}
     rerender(); return true;
   }
