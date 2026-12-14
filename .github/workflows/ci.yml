@@ -43,7 +43,9 @@ jobs:
           PGPASSWORD: postgres
         run: |
           psql -v ON_ERROR_STOP=1 -h localhost -U postgres -d mishwar_test -f supabase/tests/00_auth_stub.sql
-          psql -v ON_ERROR_STOP=1 -h localhost -U postgres -d mishwar_test -f supabase/migrations/20261214000100_initial_schema.sql
+          for migration in supabase/migrations/*.sql; do
+            psql -v ON_ERROR_STOP=1 -h localhost -U postgres -d mishwar_test -f "$migration"
+          done
           psql -v ON_ERROR_STOP=1 -h localhost -U postgres -d mishwar_test -f supabase/seed.sql
       - name: Verify RLS, payment gate, state machine and QR handover
         env:
