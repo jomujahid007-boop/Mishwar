@@ -509,6 +509,35 @@ create table public.files (
   created_at timestamptz not null default now()
 );
 
+-- Deferred integrity constraint: a journal cannot commit unless it has at least two balanced lines.
+create or replace function public.check_ledger_journal_balance() returns trigger
+language plpgsql
+set search_path = public, pg_temp
+as $
+declare
+  v_journal uuid;
+  v_count integer;
+  v_debits numeric;
+  v_credits numeric;
+begin
+  if tg_table_name='ledger_journals' then v_journal := new.id;
+  else v_journal := new.journal_id; end if;
+  select count(*),coalesce(sum(debit_sdg),0),coalesce(sum(credit_sdg),0)
+    into v_count,v_debits,v_credits
+    from public.ledger_lines where journal_id=v_journal;
+  if v_count < 2 or v_debits <> v_credits then
+    raise exception 'LEDGER_JOURNAL_UNBALANCED';
+  end if;
+  return null;
+end;
+$;
+create constraint trigger ledger_journal_must_balance
+after insert on public.ledger_journals
+deferrable initially deferred for each row execute function public.check_ledger_journal_balance();
+create constraint trigger ledger_lines_must_balance
+after insert on public.ledger_lines
+deferrable initially deferred for each row execute function public.check_ledger_journal_balance();
+
 -- Timestamp maintenance.
 create or replace function public.set_updated_at() returns trigger
 language plpgsql set search_path = public, pg_temp as $$
@@ -717,7 +746,7 @@ begin
   if p_idempotency_key is null or length(trim(p_idempotency_key)) < 8 or length(p_idempotency_key) > 120 then
     raise exception 'INVALID_IDEMPOTENCY_KEY';
   end if;
-  if jsonb_typeof(p_items) <> 'array' or jsonb_array_length(p_items) < 1 or jsonb_array_length(p_items) > 30 then
+  if p_items is null or jsonb_typeof(p_items) is distinct from 'array' or jsonb_array_length(p_items) < 1 or jsonb_array_length(p_items) > 30 then
     raise exception 'INVALID_ORDER_ITEMS';
   end if;
 
@@ -833,6 +862,33 @@ end;
 $;
 revoke all on function private.create_store_order(uuid,uuid,jsonb,bigint,text) from public,anon;
 grant execute on function private.create_store_order(uuid,uuid,jsonb,bigint,text) to authenticated;
+
+-- Public, invoker-rights RPC wrappers are exposed to PostgREST; privileged work remains private.
+create or replace function public.create_store_order(
+  p_store_id uuid,p_address_id uuid,p_items jsonb,p_tip_sdg bigint,p_idempotency_key text
+) returns jsonb
+language sql security invoker
+set search_path = public, private, pg_temp
+as $ select private.create_store_order(p_store_id,p_address_id,p_items,p_tip_sdg,p_idempotency_key); $;
+revoke all on function public.create_store_order(uuid,uuid,jsonb,bigint,text) from public,anon;
+grant execute on function public.create_store_order(uuid,uuid,jsonb,bigint,text) to authenticated;
+
+create or replace function public.transition_order(
+  p_order_id uuid,p_expected_status public.order_status,p_next_status public.order_status,p_reason text default null
+) returns public.orders
+language sql security invoker
+set search_path = public, private, pg_temp
+as $ select private.transition_order(p_order_id,p_expected_status,p_next_status,p_reason); $;
+revoke all on function public.transition_order(uuid,public.order_status,public.order_status,text) from public,anon;
+grant execute on function public.transition_order(uuid,public.order_status,public.order_status,text) to authenticated;
+
+create or replace function public.verify_order_handover(p_order_id uuid,p_code text)
+returns boolean
+language sql security invoker
+set search_path = public, private, pg_temp
+as $ select private.verify_order_handover(p_order_id,p_code); $;
+revoke all on function public.verify_order_handover(uuid,text) from public,anon;
+grant execute on function public.verify_order_handover(uuid,text) to authenticated;
 
 -- RLS on every public table. New Supabase projects may not expose tables by default;
 -- explicit grants below are intentional and paired with policies.
