@@ -73,6 +73,25 @@ Deno.serve(async (request: Request) => {
       return reply(200, { cities: data ?? [] });
     }
 
+    if (request.method === "GET" && segments.at(-3) === "stores" && segments.at(-1) === "products") {
+      const storeId = segments.at(-2)!;
+      const { data, error } = await client.from("products")
+        .select("id,store_id,category_id,name_ar,name_en,description,price_sdg,image_path,requires_prescription")
+        .eq("store_id", storeId).eq("is_available", true).eq("is_demo", false).order("name_ar");
+      if (error) return reply(503, { error: "PRODUCTS_UNAVAILABLE" });
+      return reply(200, { products: data ?? [] });
+    }
+
+    if (request.method === "GET" && segments.at(-2) === "stores" && segments.at(-1) !== "stores") {
+      const storeId = segments.at(-1)!;
+      const { data, error } = await client.from("stores")
+        .select("id,city_id,vertical,name,slug,description,address_text,latitude,longitude,logo_path,cover_path,is_verified,minimum_order_sdg")
+        .eq("id", storeId).maybeSingle();
+      if (error) return reply(503, { error: "STORE_UNAVAILABLE" });
+      if (!data) return reply(404, { error: "STORE_NOT_FOUND" });
+      return reply(200, { store: data });
+    }
+
     if (request.method === "GET" && route.endsWith("/catalog/stores")) {
       const params = new URL(request.url).searchParams;
       let query = client.from("stores")
@@ -85,6 +104,74 @@ Deno.serve(async (request: Request) => {
       const { data, error } = await query;
       if (error) return reply(503, { error: "CATALOG_UNAVAILABLE" });
       return reply(200, { stores: data ?? [] });
+    }
+
+    if (request.method === "GET" && route.endsWith("/addresses")) {
+      const user = await requireUser(client, request);
+      const { data, error } = await client.from("addresses")
+        .select("id,label,address_text,latitude,longitude,building,floor,notes,created_at")
+        .eq("user_id", user.id).order("created_at", { ascending: false });
+      if (error) return reply(503, { error: "ADDRESSES_UNAVAILABLE" });
+      return reply(200, { addresses: data ?? [] });
+    }
+
+    if (request.method === "POST" && route.endsWith("/addresses")) {
+      const user = await requireUser(client, request);
+      const body = await readJson(request);
+      if (!body || typeof body.label !== "string" || typeof body.address_text !== "string" ||
+          typeof body.latitude !== "number" || typeof body.longitude !== "number" ||
+          Math.abs(body.latitude) > 90 || Math.abs(body.longitude) > 180 ||
+          body.label.length > 60 || body.address_text.length > 300) {
+        return reply(400, { error: "INVALID_ADDRESS" });
+      }
+      const { data, error } = await client.from("addresses").insert({
+        user_id: user.id, label: body.label.trim(), address_text: body.address_text.trim(),
+        latitude: body.latitude, longitude: body.longitude,
+        building: typeof body.building === "string" ? body.building.slice(0, 60) : null,
+        floor: typeof body.floor === "string" ? body.floor.slice(0, 30) : null,
+        notes: typeof body.notes === "string" ? body.notes.slice(0, 300) : null,
+      }).select("id,label,address_text,latitude,longitude,building,floor,notes").single();
+      if (error) return reply(400, { error: "ADDRESS_NOT_SAVED" });
+      return reply(201, { address: data });
+    }
+
+    if (request.method === "GET" && route.endsWith("/merchant/orders")) {
+      const user = await requireUser(client, request);
+      const { data: stores, error: storeError } = await client.from("stores")
+        .select("id").eq("owner_user_id", user.id);
+      if (storeError) return reply(503, { error: "MERCHANT_STORES_UNAVAILABLE" });
+      const ids = (stores ?? []).map((store) => store.id);
+      if (!ids.length) return reply(200, { orders: [] });
+      const { data, error } = await client.from("orders")
+        .select("id,order_number,store_id,status,payment_status,items_subtotal_sdg,delivery_fee_sdg,total_sdg,created_at,order_items(product_name_snapshot,quantity,unit_price_sdg,line_total_sdg),receipts(id,amount_sdg,transaction_reference,verification_status,created_at)")
+        .in("store_id", ids).order("created_at", { ascending: false }).limit(100);
+      if (error) return reply(503, { error: "MERCHANT_ORDERS_UNAVAILABLE" });
+      return reply(200, { orders: data ?? [] });
+    }
+
+    if (request.method === "GET" && route.endsWith("/courier/offers")) {
+      const user = await requireUser(client, request);
+      const { data, error } = await client.from("offers")
+        .select("id,order_id,status,expires_at,created_at")
+        .eq("courier_user_id", user.id).eq("status", "offered")
+        .gt("expires_at", new Date().toISOString()).order("created_at", { ascending: false });
+      if (error) return reply(503, { error: "COURIER_OFFERS_UNAVAILABLE" });
+      return reply(200, { offers: data ?? [] });
+    }
+
+    if (request.method === "POST" && route.endsWith("/courier/location")) {
+      const user = await requireUser(client, request);
+      const body = await readJson(request);
+      if (!body || typeof body.latitude !== "number" || typeof body.longitude !== "number" ||
+          Math.abs(body.latitude) > 90 || Math.abs(body.longitude) > 180) {
+        return reply(400, { error: "INVALID_LOCATION" });
+      }
+      const { error } = await client.from("courier_locations").insert({
+        courier_user_id: user.id, latitude: body.latitude, longitude: body.longitude,
+        accuracy_m: typeof body.accuracy_m === "number" && body.accuracy_m >= 0 ? body.accuracy_m : null,
+      });
+      if (error) return reply(403, { error: "LOCATION_NOT_ACCEPTED" });
+      return reply(201, { accepted: true, recorded_at: new Date().toISOString() });
     }
 
     if (request.method === "GET" && route.endsWith("/me")) {

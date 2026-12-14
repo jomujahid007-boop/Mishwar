@@ -9,6 +9,13 @@ Protected routes require `Authorization: Bearer <Supabase access token>`. The pu
 - `GET /catalog/cities` — active cities.
 - `GET /catalog/stores?city_id=<uuid>&vertical=<restaurant|pharmacy|supermarket>` — approved, open, non-demo stores only; public RLS applies.
 - `GET /me` — authenticated user's profile.
+- `GET /catalog/stores/:id` — public details for one approved/open store.
+- `GET /catalog/stores/:id/products` — available, non-demo products for a store.
+- `GET /addresses` / `POST /addresses` — authenticated user's saved delivery addresses. Coordinates are validated server-side.
+- `GET /orders` — orders visible to the current authenticated user under RLS.
+- `GET /merchant/orders` — orders for stores owned by the current merchant.
+- `GET /courier/offers` — unexpired offers assigned to the current courier.
+- `POST /courier/location` — append a GPS point for an approved courier.
 - `GET /orders/:id` — order details visible to its customer, merchant, assigned courier or owner.
 - `POST /orders` — server-priced store checkout. Body: `{store_id,address_id,items:[{product_id,quantity}],tip_sdg,idempotency_key}`. The database recalculates prices and delivery fee, freezes the courier/platform split, creates an order event, and returns a one-time 4-digit handover code. Payment remains pending until the store verifies the bank transfer.
 - `POST /orders/:id/transition` — guarded state transition. Body: `{expected_status,next_status,reason?}`. Actor role and city scope are enforced in Postgres.
