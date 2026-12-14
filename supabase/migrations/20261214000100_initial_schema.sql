@@ -729,6 +729,7 @@ declare
 begin
   if v_actor is null then raise exception 'AUTH_REQUIRED'; end if;
   if not exists(select 1 from public.profiles p where p.id=v_actor and p.status='active' and p.role::text=v_role) then raise exception 'ACCOUNT_NOT_ACTIVE'; end if;
+  if v_role='owner' then perform private.require_owner_mfa(); end if;
   select * into v_order from public.orders where id = p_order_id for update;
   if not found then raise exception 'ORDER_NOT_FOUND'; end if;
   if v_order.status <> p_expected_status then raise exception 'ORDER_STATE_CONFLICT'; end if;
