@@ -308,7 +308,7 @@ Deno.serve(async (request: Request) => {
       return reply(200, { profile });
     }
 
-    if (request.method === "GET" && segments.length >= 3 && segments.at(-2) === "orders") {
+    if (request.method === "GET" && segments.length === 5 && segments.at(-2) === "orders") {
       const user = await requireUser(client, request);
       const orderId = segments.at(-1)!;
       const { data, error } = await client.from("orders")
