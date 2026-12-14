@@ -588,6 +588,7 @@ declare
   v_actor uuid := auth.uid();
   v_role text := coalesce(auth.jwt() -> 'app_metadata' ->> 'role','customer');
   v_store_owner boolean := false;
+  v_staff_allowed boolean := false;
   v_allowed boolean := false;
 begin
   if v_actor is null then raise exception 'AUTH_REQUIRED'; end if;
@@ -597,9 +598,15 @@ begin
 
   select exists(select 1 from public.stores s where s.id=v_order.store_id and s.owner_user_id=v_actor)
     into v_store_owner;
+  select exists(
+    select 1 from public.staff_permissions p
+    where p.staff_user_id=v_actor and p.area='orders' and p.can_manage=true
+      and (not exists(select 1 from public.staff_cities sc where sc.staff_user_id=v_actor)
+        or exists(select 1 from public.staff_cities sc where sc.staff_user_id=v_actor and sc.city_id=v_order.city_id))
+  ) into v_staff_allowed;
 
   v_allowed := case
-    when v_role in ('owner','staff') then
+    when v_role='owner' or (v_role='staff' and v_staff_allowed) then
       case p_expected_status
         when 'PLACED' then p_next_status in ('ACCEPTED','REJECTED','CANCELLED','EXPIRED')
         when 'ACCEPTED' then p_next_status in ('PREPARING','CANCELLED')
@@ -659,7 +666,7 @@ begin
   if v_order.handover_code_hash is null or v_order.handover_code_hash <> encode(digest(p_code,'sha256'),'hex') then
     update public.orders set handover_attempts=handover_attempts+1,
       needs_review=(handover_attempts+1 >= 5) where id=p_order_id;
-    raise exception 'INVALID_HANDOVER_CODE';
+    return false;
   end if;
   update public.orders set handover_verified_at=now() where id=p_order_id;
   insert into public.order_events(order_id,from_status,to_status,actor_user_id,reason)
@@ -706,9 +713,12 @@ create policy owner_all_cities on public.cities for all to authenticated using(p
 create policy cities_public_read on public.cities for select to anon,authenticated using (is_active);
 create policy stores_public_read on public.stores for select to anon,authenticated using (status='approved' and is_open and is_demo=false);
 create policy stores_owner_read on public.stores for select to authenticated using (owner_user_id=auth.uid() or public.current_app_role()='owner');
+create policy stores_owner_all on public.stores for all to authenticated using(public.current_app_role()='owner') with check(public.current_app_role()='owner');
 create policy categories_public_read on public.categories for select to anon,authenticated using (is_active);
+create policy categories_merchant_all on public.categories for all to authenticated using(exists(select 1 from public.stores s where s.id=store_id and s.owner_user_id=auth.uid())) with check(exists(select 1 from public.stores s where s.id=store_id and s.owner_user_id=auth.uid()));
 create policy products_public_read on public.products for select to anon,authenticated
 using (is_available and is_demo=false and exists(select 1 from public.stores s where s.id=store_id and s.status='approved' and s.is_open and s.is_demo=false));
+create policy products_merchant_all on public.products for all to authenticated using(exists(select 1 from public.stores s where s.id=store_id and s.owner_user_id=auth.uid())) with check(exists(select 1 from public.stores s where s.id=store_id and s.owner_user_id=auth.uid()));
 create policy addresses_self_all on public.addresses for all to authenticated using(user_id=auth.uid()) with check(user_id=auth.uid());
 create policy orders_customer_read on public.orders for select to authenticated using(customer_user_id=auth.uid());
 create policy orders_customer_insert on public.orders for insert to authenticated with check(customer_user_id=auth.uid() and status='PLACED' and payment_status='pending');
@@ -718,8 +728,18 @@ create policy orders_courier_read on public.orders for select to authenticated u
 create policy order_items_read on public.order_items for select to authenticated using(exists(select 1 from public.orders o where o.id=order_id));
 create policy order_events_read on public.order_events for select to authenticated using(exists(select 1 from public.orders o where o.id=order_id));
 create policy courier_profile_self_read on public.courier_profiles for select to authenticated using(user_id=auth.uid() or public.current_app_role()='owner');
+create policy courier_profile_self_insert on public.courier_profiles for insert to authenticated with check(user_id=auth.uid() and approval_status='pending');
+create policy courier_profile_self_update on public.courier_profiles for update to authenticated using(user_id=auth.uid() and approval_status='pending') with check(user_id=auth.uid() and approval_status='pending');
 create policy notifications_self on public.notifications for select to authenticated using(user_id=auth.uid());
+create policy notifications_self_update on public.notifications for update to authenticated using(user_id=auth.uid()) with check(user_id=auth.uid());
 create policy loyalty_self_read on public.loyalty_ledger for select to authenticated using(user_id=auth.uid());
+create policy receipts_customer_read on public.receipts for select to authenticated using(uploaded_by=auth.uid());
+create policy receipts_customer_insert on public.receipts for insert to authenticated with check(uploaded_by=auth.uid());
+create policy chat_threads_participant_read on public.chat_threads for select to authenticated using(customer_user_id=auth.uid() or assigned_staff_user_id=auth.uid());
+create policy chat_messages_participant_read on public.chat_messages for select to authenticated using(exists(select 1 from public.chat_threads t where t.id=thread_id and (t.customer_user_id=auth.uid() or t.assigned_staff_user_id=auth.uid())));
+create policy support_tickets_self_read on public.support_tickets for select to authenticated using(opened_by=auth.uid());
+create policy disputes_self_read on public.disputes for select to authenticated using(opened_by=auth.uid());
+create policy staff_permissions_self_read on public.staff_permissions for select to authenticated using(staff_user_id=auth.uid());
 create policy owner_all_settings on public.settings for all to authenticated using(public.current_app_role()='owner') with check(public.current_app_role()='owner');
 create policy owner_all_audit on public.audit_logs for select to authenticated using(public.current_app_role()='owner');
 create policy owner_all_finance_accounts on public.ledger_accounts for select to authenticated using(public.current_app_role()='owner');
