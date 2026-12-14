@@ -7,7 +7,7 @@ const state = {
   orders: [], ordersLoaded: false, ordersAttempted: false, order: null, orderId: "", orderLoading: false, orderLoaded: false,
   notice: "", busy: false, roleCheck: "", merchantStores: [], merchantOrders: [], merchantAttempted: false, paymentProfile: null,
   courierProfile: null, courierOffers: [], courierEarnings: null, courierAttempted: false,
-  adminOverview: null, adminCouriers: [], adminReadyOrders: [], adminIncidents: [], adminPaymentProfiles: [], adminAttempted: false,
+  adminOverview: null, adminCouriers: [], adminReadyOrders: [], adminIncidents: [], adminPaymentProfiles: [], adminAlerts: [], adminAttempted: false,
   mfaFactors: [], mfaEnroll: null, mfaFactorId: "", mfaChallengeId: "", mfaError: "", mfaAal: null, mfaLoaded: false
 };
 function readJson(value) { try { return value ? JSON.parse(value) : null; } catch { return null; } }
@@ -298,9 +298,9 @@ function adminPage() {
     '<div class="cards"><div class="stat-card"><span>الطلبات</span><div class="stat-value">'+(x.orders??"—")+'</div></div>'+
     '<div class="stat-card"><span>المنشآت</span><div class="stat-value">'+(x.stores??"—")+'</div></div>'+
     '<div class="stat-card"><span>المندوبون المتصلون</span><div class="stat-value">'+(x.online_couriers??"—")+'</div></div>'+
-    '<div class="stat-card"><span>بلاغات مفتوحة</span><div class="stat-value">'+(x.open_incidents??"—")+'</div></div></div>'+
+    '<div class="stat-card"><span>بلاغات مفتوحة</span><div class="stat-value">'+(x.open_incidents??"—")+'</div></div><div class="stat-card"><span>تنبيهات توزيع</span><div class="stat-value">'+(x.dispatch_alerts??"—")+'</div></div></div>'+
     '<div class="section-title"><h2>طوابير الإدارة</h2></div>'+
-    '<div class="flow-actions"><a class="btn nav-item" href="/admin/couriers">إدارة المندوبين</a><a class="btn nav-item" href="/admin/dispatch">توزيع الطلبات</a><a class="btn nav-item" href="/admin/incidents">بلاغات الطوارئ</a><a class="btn nav-item" href="/admin/payment-profiles">اعتماد الحسابات البنكية</a><a class="btn nav-item" href="/admin/security/mfa">أمان المالك</a></div></section>';
+    '<div class="flow-actions"><a class="btn nav-item" href="/admin/couriers">إدارة المندوبين</a><a class="btn nav-item" href="/admin/dispatch">توزيع الطلبات</a><a class="btn nav-item" href="/admin/incidents">بلاغات الطوارئ</a><a class="btn nav-item" href="/admin/alerts">تنبيهات التوزيع</a><a class="btn nav-item" href="/admin/payment-profiles">اعتماد الحسابات البنكية</a><a class="btn nav-item" href="/admin/security/mfa">أمان المالك</a></div></section>';
 }
 function adminCouriersPage() {
   const rows=state.adminCouriers.map(c=>{
@@ -310,21 +310,20 @@ function adminCouriersPage() {
   return '<section class="panel flow-panel"><h1>المندوبون</h1>'+noticeHtml()+(rows||'<div class="empty-state">لا يوجد مندوبون معتمدون.</div>')+'</section>';
 }
 function adminDispatchPage() {
-  const couriers=state.adminCouriers.filter(c=>c.is_online&&c.approval_status==="approved");
-  const rows=state.adminReadyOrders.map(o=>{
-    const options=couriers.map(c=>'<option value="'+esc(c.user_id)+'">'+esc((Array.isArray(c.profiles)?c.profiles[0]:c.profiles)?.display_name||c.user_id)+'</option>').join("");
-    return '<article class="panel"><div class="line"><strong>طلب #'+esc(o.order_number)+'</strong><span class="pill">جاهز</span></div>'+
-      '<div class="line"><span>المنشأة</span><b>'+esc(o.store_name_snapshot)+'</b></div>'+
-      '<div class="line"><span>عنوان التسليم</span><b>'+esc(o.delivery_address_snapshot?.address_text||"")+'</b></div>'+
-      '<div class="line"><span>رسوم التوصيل</span><b>'+money(o.delivery_fee_sdg)+'</b></div>'+
-      '<label class="flow-field"><span>المندوب المتاح</span><select data-courier-for-order="'+esc(o.id)+'"><option value="">اختر مندوباً</option>'+options+'</select></label>'+
-      '<button class="btn" type="button" data-flow-action="dispatch-order" data-order-id="'+esc(o.id)+'" '+(!couriers.length?"disabled":"")+'>إرسال عرض التوصيل</button></article>';
-  }).join("");
+  const rows=state.adminReadyOrders.map(o=>'<article class="panel"><div class="line"><strong>طلب #'+esc(o.order_number)+'</strong><span class="pill">جاهز</span></div>'+
+    '<div class="line"><span>المنشأة</span><b>'+esc(o.store_name_snapshot)+'</b></div>'+
+    '<div class="line"><span>عنوان التسليم</span><b>'+esc(o.delivery_address_snapshot?.address_text||"")+'</b></div>'+
+    '<div class="line"><span>رسوم التوصيل</span><b>'+money(o.delivery_fee_sdg)+'</b></div>'+
+    '<button class="btn" type="button" data-flow-action="dispatch-order" data-order-id="'+esc(o.id)+'">توزيع تلقائي لأقرب مندوب</button></article>').join("");
   return '<section class="panel flow-panel"><h1>توزيع الطلبات الجاهزة</h1>'+noticeHtml()+(rows||'<div class="empty-state">لا توجد طلبات جاهزة تنتظر مندوباً.</div>')+'</section>';
 }
 function adminIncidentsPage() {
   const rows=state.adminIncidents.map(x=>'<div class="line"><div><strong>'+esc((Array.isArray(x.profiles)?x.profiles[0]:x.profiles)?.display_name||x.user_id)+'</strong><small>'+esc(x.reason)+' · '+new Date(x.created_at).toLocaleString("ar")+'</small></div><span class="pill">مفتوح</span></div>').join("");
   return '<section class="panel flow-panel"><h1>بلاغات الطوارئ</h1>'+noticeHtml()+(rows||'<div class="empty-state">لا توجد بلاغات مفتوحة.</div>')+'</section>';
+}
+function adminAlertsPage() {
+  const rows=state.adminAlerts.map(x=>'<div class="line"><div><strong>طلب #'+esc(x.order_id)+'</strong><small>'+esc(x.message)+' · '+new Date(x.created_at).toLocaleString("ar")+'</small></div><span class="pill">مفتوح</span></div>').join("");
+  return '<section class="panel flow-panel"><h1>تنبيهات التوزيع</h1>'+noticeHtml()+(rows||'<div class="empty-state">لا توجد تنبيهات توزيع مفتوحة.</div>')+'</section>';
 }
 function adminPaymentProfilesPage() {
   const rows=state.adminPaymentProfiles.map(p=>'<div class="line"><div><strong>'+esc((Array.isArray(p.stores)?p.stores[0]:p.stores)?.name||p.store_id)+'</strong><small>'+esc(p.bank_name)+' · '+esc(p.account_name)+' · '+esc(p.account_number)+'</small></div>'+
@@ -344,9 +343,9 @@ async function loadAdminData(rerender) {
   if(state.adminAttempted)return;
   state.adminAttempted=true;
   try {
-    const results=await Promise.all([api("/admin/overview"),api("/admin/couriers"),api("/admin/orders/ready"),api("/admin/incidents"),api("/admin/payment-profiles")]);
+    const results=await Promise.all([api("/admin/overview"),api("/admin/couriers"),api("/admin/orders/ready"),api("/admin/incidents"),api("/admin/payment-profiles"),api("/admin/alerts")]);
     state.adminOverview=results[0];state.adminCouriers=results[1].couriers||[];state.adminReadyOrders=results[2].orders||[];
-    state.adminIncidents=results[3].incidents||[];state.adminPaymentProfiles=results[4].payment_profiles||[];
+    state.adminIncidents=results[3].incidents||[];state.adminPaymentProfiles=results[4].payment_profiles||[];state.adminAlerts=results[5].alerts||[];
   } catch(e) { notice(statusMessage(e)); }
   rerender();
 }
@@ -360,7 +359,7 @@ function render(path) {
   if (path.startsWith("/merchant")) { if(path==="/merchant/settings") return merchantSettingsPage(); if(path==="/merchant"||path==="/merchant/orders") return merchantPage(); }
   if (path.startsWith("/courier")) { if(path==="/courier/earnings") return courierEarningsPage(); if(path==="/courier/history") return courierHistoryPage(); if(path==="/courier"||path==="/courier/profile") return courierPage(); }
   if (path==="/admin/security/mfa") return mfaPage();
-  if (path.startsWith("/admin")) { if(path==="/admin/couriers") return adminCouriersPage(); if(path==="/admin/dispatch") return adminDispatchPage(); if(path==="/admin/incidents") return adminIncidentsPage(); if(path==="/admin/payment-profiles") return adminPaymentProfilesPage(); if(path==="/admin") return adminPage(); }
+  if (path.startsWith("/admin")) { if(path==="/admin/couriers") return adminCouriersPage(); if(path==="/admin/dispatch") return adminDispatchPage(); if(path==="/admin/incidents") return adminIncidentsPage(); if(path==="/admin/alerts") return adminAlertsPage(); if(path==="/admin/payment-profiles") return adminPaymentProfilesPage(); if(path==="/admin") return adminPage(); }
   if (path==="/login") return loginPage();
   if (path==="/register") return registerPage();
   if (path.startsWith("/customer/store/")) return storePage();
@@ -620,10 +619,11 @@ async function click(event,navigate,rerender) {
     await loadCourierData(rerender); rerender(); return true;
   }
   if(action==="dispatch-order") {
-    const select=document.querySelector('[data-courier-for-order="'+target.dataset.orderId+'"]');
-    if(!select?.value){notice("اختر المندوب أولاً.");rerender();return true;}
-    try { await api("/admin/orders/"+encodeURIComponent(target.dataset.orderId)+"/dispatch",{method:"POST",body:{courier_user_id:select.value}}); notice("تم إرسال عرض التوصيل لمدة 90 ثانية."); state.adminAttempted=false; }
-    catch(e){notice(statusMessage(e));}
+    try {
+      const result=await api("/admin/orders/"+encodeURIComponent(target.dataset.orderId)+"/dispatch",{method:"POST"});
+      notice(result.offer?"تم إرسال العرض لأقرب مندوب متاح لمدة 60 ثانية.":"لا يوجد مندوب مؤهل حالياً. سيواصل النظام البحث تلقائياً.");
+      state.adminAttempted=false;
+    } catch(e){notice(statusMessage(e));}
     await loadAdminData(rerender); rerender(); return true;
   }
   if(action==="verify-payment-profile") {
