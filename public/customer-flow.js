@@ -253,6 +253,8 @@ function courierHistoryPage() {
   return '<section class="panel flow-panel"><h1>سجل التوصيل</h1>'+noticeHtml()+(rows||'<div class="empty-state">لا توجد توصيلات مكتملة بعد.</div>')+'</section>';
 }
 let supabaseMfaClient=null;
+let courierPollTimer=null;
+let courierLocationTimer=null;
 async function getSupabaseMfaClient() {
   if(!supabaseMfaClient) {
     const sdk=await import("https://esm.sh/@supabase/supabase-js@2.120.0");
@@ -329,6 +331,19 @@ function adminPaymentProfilesPage() {
   const rows=state.adminPaymentProfiles.map(p=>'<div class="line"><div><strong>'+esc((Array.isArray(p.stores)?p.stores[0]:p.stores)?.name||p.store_id)+'</strong><small>'+esc(p.bank_name)+' · '+esc(p.account_name)+' · '+esc(p.account_number)+'</small></div>'+
     '<button class="btn" type="button" data-flow-action="verify-payment-profile" data-store-id="'+esc(p.store_id)+'">اعتماد الحساب</button></div>').join("");
   return '<section class="panel flow-panel"><h1>اعتماد الحسابات البنكية</h1>'+noticeHtml()+(rows||'<div class="empty-state">لا توجد حسابات بانتظار الاعتماد.</div>')+'</section>';
+}
+function stopCourierLive() {
+  if(courierPollTimer){clearInterval(courierPollTimer);courierPollTimer=null;}
+  if(courierLocationTimer){clearInterval(courierLocationTimer);courierLocationTimer=null;}
+}
+function startCourierLive(path,rerender) {
+  if(!path.startsWith("/courier")||!state.courierProfile?.is_online){stopCourierLive();return;}
+  if(!courierPollTimer) courierPollTimer=setInterval(async()=>{
+    try { const result=await api("/courier/offers");state.courierOffers=result.offers||[];rerender(); } catch {}
+  },15000);
+  if(!courierLocationTimer) courierLocationTimer=setInterval(async()=>{
+    try { const pos=await getPosition();await api("/courier/location",{method:"POST",body:pos}); } catch {}
+  },15000);
 }
 async function loadCourierData(rerender) {
   if(state.courierAttempted)return;
@@ -431,7 +446,7 @@ async function afterRender(path,rerender,navigate) {
     } else if(state.profile.role!=="customer"||(state.profile.status!=="active"&&path!=="/customer/account")) return;
   }
   if (path.startsWith("/merchant")) await loadMerchantData(rerender);
-  if (path.startsWith("/courier")) await loadCourierData(rerender);
+  if (path.startsWith("/courier")) { await loadCourierData(rerender); startCourierLive(path,rerender); } else stopCourierLive();
   if (path.startsWith("/admin")) await loadAdminData(rerender);
   if (path==="/admin/security/mfa") { try { await loadMfa(); } catch(e) { state.mfaError=e.message||"تعذر تحميل المصادقة الثنائية."; } rerender(); }
   if (path.startsWith("/customer/store/")) await loadStore(decodeURIComponent(path.split("/").pop()),rerender);
@@ -602,8 +617,12 @@ async function click(event,navigate,rerender) {
   }
   if(action==="courier-online") {
     state.busy=true;
-    try { const online=!(state.courierProfile?.is_online); await api("/courier/availability",{method:"POST",body:{is_online:online}}); state.courierAttempted=false; notice(online?"أصبحت متاحاً لاستقبال الطلبات.":"تم إيقاف استقبال الطلبات."); }
-    catch(e){notice(statusMessage(e));}
+    try {
+      const online=!(state.courierProfile?.is_online);
+      if(online){const pos=await getPosition();await api("/courier/location",{method:"POST",body:pos});}
+      await api("/courier/availability",{method:"POST",body:{is_online:online}});
+      state.courierAttempted=false; notice(online?"أصبحت متاحاً. سيُحدّث التطبيق موقعك كل 15 ثانية أثناء الاتصال.":"تم إيقاف استقبال الطلبات.");
+    } catch(e){notice(statusMessage(e));}
     state.busy=false; await loadCourierData(rerender); rerender(); return true;
   }
   if(action==="courier-location") {
